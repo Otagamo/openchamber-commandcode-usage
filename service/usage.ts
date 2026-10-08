@@ -1,18 +1,23 @@
-import { access as checkAccess, constants as fsConstants } from 'node:fs/promises';
-import { execFile as nodeExecFile } from 'node:child_process';
-import { delimiter, join } from 'node:path';
-import { promisify } from 'node:util';
+import { readFile } from 'node:fs/promises';
+import { homedir } from 'node:os';
+import { join } from 'node:path';
 
-export const DEFAULT_CMDUSE_PATHS = [
-  '/opt/homebrew/bin/cmduse',
-  '/usr/local/bin/cmduse',
-] as const;
-
-const MAX_OUTPUT_BYTES = 2 * 1024 * 1024;
+// Native port of `cmduse -1 --json`: same Command Code API endpoints, same
+// payload shape, no child process. The API key comes from the Command Code
+// login file (route B) because the OpenChamber host does not forward custom
+// environment variables to guest services.
+const API_BASE = 'https://api.commandcode.ai';
+const REQUEST_TIMEOUT_MS = 15_000;
+const DEFAULT_AUTH_FILE = '.commandcode/auth.json';
+// The OpenCode Command Code plugin reads COMMAND_CODE_API_KEY and cmduse read
+// CMD_API_KEY; accept every spelling, then fall back to on-disk logins.
+const API_KEY_ENV_VARS = ['COMMAND_CODE_API_KEY', 'COMMANDCODE_API_KEY', 'CMD_API_KEY'] as const;
+const OPENCODE_AUTH_FILE = '.local/share/opencode/auth.json';
+const OPENCODE_PROVIDER_IDS = ['commandcode', 'command-code'] as const;
 
 export type UsagePayload = Record<string, unknown>;
 
-export type UsageFailureKind = 'not-found' | 'execution' | 'parse';
+export type UsageFailureKind = 'auth' | 'api' | 'parse';
 
 export class UsageError extends Error {
   readonly kind: UsageFailureKind;
@@ -24,103 +29,260 @@ export class UsageError extends Error {
   }
 }
 
-type AccessExecutable = (candidate: string) => Promise<void>;
-
-export type DiscoveryOptions = {
-  env?: NodeJS.ProcessEnv;
-  fixedPaths?: readonly string[];
-  access?: AccessExecutable;
-};
-
-const defaultAccess: AccessExecutable = async (candidate) => {
-  await checkAccess(candidate, fsConstants.X_OK);
-};
-
-const candidatesFor = (env: NodeJS.ProcessEnv, fixedPaths: readonly string[]): string[] => {
-  const candidates: string[] = [];
-  const configured = env.CMDUSE_PATH?.trim();
-  if (configured) candidates.push(configured);
-  candidates.push(...fixedPaths);
-
-  for (const directory of (env.PATH ?? '').split(delimiter)) {
-    if (directory) candidates.push(join(directory, 'cmduse'));
-  }
-
-  return [...new Set(candidates)];
-};
-
-/** Locate cmduse without relying on the GUI process's PATH being complete. */
-export const discoverCmduse = async (options: DiscoveryOptions = {}): Promise<string> => {
-  const env = options.env ?? process.env;
-  const fixedPaths = options.fixedPaths ?? DEFAULT_CMDUSE_PATHS;
-  const access = options.access ?? defaultAccess;
-
-  for (const candidate of candidatesFor(env, fixedPaths)) {
-    try {
-      await access(candidate);
-      return candidate;
-    } catch {
-      // Try the next candidate. Diagnostic details are intentionally discarded.
-    }
-  }
-
-  throw new UsageError('not-found', 'cmduse not found');
-};
-
-type ExecFileResult = { stdout: string; stderr: string };
-type ExecFile = (
-  file: string,
-  args: string[],
-  options: { env: NodeJS.ProcessEnv; encoding: 'utf8'; maxBuffer: number },
-) => Promise<ExecFileResult>;
-
-const defaultExecFile: ExecFile = async (file, args, options) => (
-  promisify(nodeExecFile)(file, args, options) as unknown as Promise<ExecFileResult>
-);
-
-export type RunUsageOptions = {
-  env?: NodeJS.ProcessEnv;
-  discover?: () => Promise<string>;
-  execFile?: ExecFile;
-};
-
-const isRecord = (value: unknown): value is UsagePayload => (
+const isRecord = (value: unknown): value is Record<string, unknown> => (
   typeof value === 'object' && value !== null && !Array.isArray(value)
 );
 
-/** Execute cmduse and return only a successfully parsed JSON object. */
-export const runUsage = async (options: RunUsageOptions = {}): Promise<UsagePayload> => {
-  const env = options.env ?? process.env;
-  let executable: string;
-  try {
-    executable = await (options.discover ?? (() => discoverCmduse({ env })))();
-  } catch (error) {
-    if (error instanceof UsageError) throw error;
-    throw new UsageError('not-found', 'cmduse not found');
-  }
+// Mirrors cmduse-core's generated plan table (core/plans.json): display-name
+// rules and the single monthly credit pool per plan. Window caps come from the
+// API response, never from here.
+const PLAN_RULES: ReadonlyArray<{ needles: readonly string[]; name: string }> = [
+  { needles: ['enterprise'], name: 'Enterprise' },
+  { needles: ['provider'], name: 'Provider' },
+  { needles: ['team'], name: 'Team Pro' },
+  { needles: ['ultra'], name: 'Ultra' },
+  { needles: ['max', '20'], name: 'Max 20x' },
+  { needles: ['max'], name: 'Max 10x' },
+  { needles: ['goat'], name: 'GOAT' },
+  { needles: ['pro'], name: 'Pro' },
+  { needles: ['go'], name: 'Go' },
+];
 
-  let result: ExecFileResult;
+const DEFAULT_PLAN_NAME = 'Free';
+
+const PLAN_MONTHLY_CAPS: Readonly<Record<string, number>> = {
+  'Team Pro': 40,
+  Ultra: 300,
+  'Max 20x': 300,
+  'Max 10x': 150,
+  GOAT: 70,
+  Pro: 80,
+  Go: 10,
+};
+
+const planName = (planId: string): string => {
+  const id = planId.toLowerCase();
+  for (const rule of PLAN_RULES) {
+    if (rule.needles.every((needle) => id.includes(needle))) return rule.name;
+  }
+  return DEFAULT_PLAN_NAME;
+};
+
+const planMonthlyCap = (planId: string): number | null => PLAN_MONTHLY_CAPS[planName(planId)] ?? null;
+
+const asNumber = (value: unknown): number | null => (
+  typeof value === 'number' && Number.isFinite(value) ? value : null
+);
+
+const asString = (value: unknown): string | null => (typeof value === 'string' ? value : null);
+
+const isoToMs = (value: unknown): number | null => {
+  const text = asString(value);
+  if (!text) return null;
+  const parsed = Date.parse(text);
+  return Number.isFinite(parsed) ? parsed : null;
+};
+
+type ApiWindow = { used: number; cap: number; exceeded: boolean; resetAt: number | null };
+
+const parseWindow = (value: unknown): ApiWindow | null => {
+  if (!isRecord(value)) return null;
+  const used = asNumber(value.used);
+  const cap = asNumber(value.cap);
+  if (used === null || cap === null) return null;
+  return { used, cap, exceeded: value.exceeded === true, resetAt: asNumber(value.resetAt) };
+};
+
+// Env overrides only work when the value reaches the service process; the
+// OpenChamber host does not forward custom vars, so on-disk logins matter most.
+const readKeyFromEnv = (env: NodeJS.ProcessEnv): string | null => {
+  for (const name of API_KEY_ENV_VARS) {
+    const value = env[name]?.trim();
+    if (value) return value;
+  }
+  return null;
+};
+
+const readJsonFile = async (path: string): Promise<{ found: boolean; value: unknown }> => {
+  let text: string;
   try {
-    result = await (options.execFile ?? defaultExecFile)(executable, ['-1', '--json'], {
-      env,
-      encoding: 'utf8',
-      maxBuffer: MAX_OUTPUT_BYTES,
+    text = await readFile(path, 'utf8');
+  } catch {
+    return { found: false, value: null };
+  }
+  try {
+    // A BOM from Windows editors would make JSON.parse throw.
+    return { found: true, value: JSON.parse(text.replace(/^\uFEFF/, '')) };
+  } catch {
+    throw new UsageError('auth', 'Command Code auth file is invalid');
+  }
+};
+
+/** `~/.commandcode/auth.json` (written by `cmd login`). */
+const readLoginFile = async (authFile: string): Promise<string | null> => {
+  const { value } = await readJsonFile(authFile);
+  const key = isRecord(value) ? asString(value.apiKey)?.trim() : '';
+  return key || null;
+};
+
+/** OpenCode's provider store, where the browser-OAuth plugin saves its key. */
+const readOpencodeStore = async (storeFile: string): Promise<string | null> => {
+  const { value } = await readJsonFile(storeFile);
+  if (!isRecord(value)) return null;
+  for (const id of OPENCODE_PROVIDER_IDS) {
+    const entry = value[id];
+    if (!isRecord(entry)) continue;
+    const key = (asString(entry.access) ?? asString(entry.key) ?? '').trim();
+    if (key) return key;
+  }
+  return null;
+};
+
+const opencodeAuthPath = (env: NodeJS.ProcessEnv): string => {
+  const xdg = env.XDG_DATA_HOME?.trim();
+  return xdg ? join(xdg, 'opencode', 'auth.json') : join(homedir(), OPENCODE_AUTH_FILE);
+};
+
+const readApiKey = async (
+  env: NodeJS.ProcessEnv,
+  authFile: string,
+  opencodeAuthFile: string,
+): Promise<string> => {
+  const fromEnv = readKeyFromEnv(env);
+  if (fromEnv) return fromEnv;
+
+  const fromLogin = await readLoginFile(authFile);
+  if (fromLogin) return fromLogin;
+
+  const fromOpencode = await readOpencodeStore(opencodeAuthFile);
+  if (fromOpencode) return fromOpencode;
+
+  throw new UsageError('auth', 'Command Code login not found; run cmd login');
+};
+
+type Fetched = { ok: true; body: unknown } | { ok: false; auth: boolean };
+
+type FetchLike = typeof fetch;
+
+const getJson = async (doFetch: FetchLike, path: string, key: string): Promise<Fetched> => {
+  let response: Response;
+  try {
+    response = await doFetch(`${API_BASE}${path}`, {
+      headers: { Authorization: `Bearer ${key}` },
+      signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
     });
   } catch {
-    // Do not include child stdout/stderr: either stream may contain credentials or tokens.
-    throw new UsageError('execution', 'cmduse execution failed');
+    return { ok: false, auth: false };
   }
 
-  let parsed: unknown;
+  if (response.status === 401 || response.status === 403) return { ok: false, auth: true };
+  if (!response.ok) return { ok: false, auth: false };
+
   try {
-    parsed = JSON.parse(result.stdout);
+    return { ok: true, body: await response.json() };
   } catch {
-    // Do not include the invalid stdout in the response or logs.
-    throw new UsageError('parse', 'cmduse returned invalid JSON');
+    return { ok: false, auth: false };
+  }
+};
+
+const emptyPayload = (error: string | null): UsagePayload => ({
+  plan: DEFAULT_PLAN_NAME,
+  status: '—',
+  periodEnd: null,
+  periodStartAt: null,
+  periodEndAt: null,
+  monthlyCredits: 0,
+  monthlyCap: null,
+  purchasedCredits: 0,
+  freeCredits: 0,
+  fiveHour: null,
+  weekly: null,
+  summary: { requests: null, cost: null, tokensIn: null, tokensOut: null, successRate: null },
+  error,
+});
+
+export type RunUsageOptions = {
+  env?: NodeJS.ProcessEnv;
+  fetchImpl?: FetchLike;
+  /** Absolute path to the Command Code login file; defaults to ~/.commandcode/auth.json. */
+  authFile?: string;
+  /** Absolute path to OpenCode's provider auth store; defaults to the XDG data dir. */
+  opencodeAuthFile?: string;
+};
+
+/**
+ * Fetch plan, credits and usage from the Command Code API and return a payload
+ * with the same shape as `cmduse -1 --json`. A missing/invalid login or a failed
+ * request comes back as the payload's `error` string, never as a thrown error,
+ * so the panel keeps its authentication flow.
+ */
+export const runUsage = async (options: RunUsageOptions = {}): Promise<UsagePayload> => {
+  const env = options.env ?? process.env;
+  const doFetch = options.fetchImpl ?? fetch;
+  const authFile = options.authFile ?? join(homedir(), DEFAULT_AUTH_FILE);
+  const opencodeAuthFile = options.opencodeAuthFile ?? opencodeAuthPath(env);
+
+  let key: string;
+  try {
+    key = await readApiKey(env, authFile, opencodeAuthFile);
+  } catch (error) {
+    return emptyPayload(error instanceof UsageError ? error.message : 'Command Code authentication unavailable');
   }
 
-  if (!isRecord(parsed)) {
-    throw new UsageError('parse', 'cmduse returned invalid JSON');
+  const [subResult, creditsResult, summaryResult] = await Promise.all([
+    getJson(doFetch, '/alpha/billing/subscriptions', key),
+    getJson(doFetch, '/alpha/billing/credits', key),
+    getJson(doFetch, '/alpha/usage/summary', key),
+  ]);
+
+  const results = [subResult, creditsResult, summaryResult];
+  const authFailed = results.some((result) => !result.ok && result.auth);
+  const failed = results.some((result) => !result.ok);
+  const error = authFailed
+    ? 'Command Code authentication unavailable; run cmd login'
+    : failed
+      ? 'Command Code usage request failed'
+      : null;
+
+  let planId = 'free';
+  let status = 'none';
+  let periodStart: string | null = null;
+  let periodEnd: string | null = null;
+  if (subResult.ok && isRecord(subResult.body) && isRecord(subResult.body.data)) {
+    const data = subResult.body.data;
+    planId = asString(data.planId) ?? planId;
+    status = asString(data.status) ?? status;
+    periodStart = asString(data.currentPeriodStart);
+    periodEnd = asString(data.currentPeriodEnd);
   }
-  return parsed;
+
+  const credits = creditsResult.ok && isRecord(creditsResult.body) && isRecord(creditsResult.body.credits)
+    ? creditsResult.body.credits
+    : null;
+  const limits = creditsResult.ok && isRecord(creditsResult.body) && isRecord(creditsResult.body.windowLimits)
+    ? creditsResult.body.windowLimits
+    : null;
+  const summary = summaryResult.ok && isRecord(summaryResult.body) ? summaryResult.body : null;
+
+  return {
+    plan: planName(planId),
+    status,
+    periodEnd: periodEnd ? periodEnd.slice(0, 10) : null,
+    periodStartAt: isoToMs(periodStart),
+    periodEndAt: isoToMs(periodEnd),
+    monthlyCredits: credits ? asNumber(credits.monthlyCredits) ?? 0 : 0,
+    monthlyCap: planMonthlyCap(planId),
+    purchasedCredits: credits ? asNumber(credits.purchasedCredits) ?? 0 : 0,
+    freeCredits: credits ? asNumber(credits.freeCredits) ?? 0 : 0,
+    fiveHour: limits ? parseWindow(limits.fiveHour) : null,
+    weekly: limits ? parseWindow(limits.weekly) : null,
+    summary: {
+      requests: summary ? asNumber(summary.totalCount) : null,
+      cost: summary ? asNumber(summary.totalCost) : null,
+      tokensIn: summary ? asNumber(summary.totalTokensIn) : null,
+      tokensOut: summary ? asNumber(summary.totalTokensOut) : null,
+      successRate: summary ? asNumber(summary.successRate) : null,
+    },
+    error,
+  };
 };

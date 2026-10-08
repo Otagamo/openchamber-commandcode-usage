@@ -84,15 +84,18 @@ const parseUsage = (body: string): Usage => {
   try {
     value = JSON.parse(body);
   } catch {
-    throw new UsageDataError('invalid', 'cmduse returned invalid JSON');
+    throw new UsageDataError('invalid', 'Command Code returned invalid JSON');
   }
 
   const data = record(value);
-  if (!data) throw new UsageDataError('invalid', 'cmduse returned an unexpected response');
+  if (!data) throw new UsageDataError('invalid', 'Command Code returned an unexpected response');
   if (data.error !== null && data.error !== undefined && data.error !== '') {
-    // Do not display the command-provided error string: it is not needed to
-    // diagnose the common unauthenticated case and may contain sensitive data.
-    throw new UsageDataError('authentication', 'Command Code authentication unavailable; run cmd login');
+    // The service emits only fixed, non-sensitive phrases (never API bodies),
+    // so surfacing it tells the user which failure this actually is.
+    throw new UsageDataError(
+      'authentication',
+      typeof data.error === 'string' ? data.error : 'Command Code authentication unavailable; run cmd login',
+    );
   }
 
   const summary = record(data.summary);
@@ -109,7 +112,7 @@ const parseUsage = (body: string): Usage => {
     !finite(summary.tokensOut) ||
     !finite(summary.successRate)
   ) {
-    throw new UsageDataError('invalid', 'cmduse returned an unexpected response');
+    throw new UsageDataError('invalid', 'Command Code returned an unexpected response');
   }
 
   return {
@@ -186,17 +189,16 @@ const serviceError = (status: number, body: string): string => {
     // Use only the HTTP status below. Never echo an arbitrary service body.
   }
 
-  if (reported === 'cmduse not found') {
-    return 'cmduse not found. Install Command Code or set CMDUSE_PATH for OpenChamber.';
+  if (reported === 'Command Code login not found; run cmd login' || status === 503) {
+    return 'Command Code login not found. Run `cmd login`, then Refresh.';
   }
-  if (reported === 'cmduse returned invalid JSON') {
-    return 'cmduse returned invalid JSON. Update Command Code and try Refresh.';
+  if (reported === 'Command Code auth file is invalid') {
+    return 'Command Code auth file is invalid. Run `cmd login` again, then Refresh.';
   }
-  if (reported === 'cmduse execution failed') {
-    return 'cmduse execution failed. Check the Command Code installation and try Refresh.';
+  if (reported === 'Command Code usage request failed') {
+    return 'Could not reach the Command Code API. Check your connection and try Refresh.';
   }
   if (status === 401) return 'Local service authorization failed. Re-open the extension and try Refresh.';
-  if (status === 503) return 'cmduse not found. Install Command Code or set CMDUSE_PATH for OpenChamber.';
   return `Local service returned HTTP ${status}. Try Refresh.`;
 };
 
@@ -264,7 +266,7 @@ const addUnavailableMeter = (parent: HTMLElement, title: string): void => {
   const section = element('section', 'usage-section usage-unavailable');
   section.append(
     element('div', 'usage-heading', title),
-    element('div', 'usage-unavailable-copy', 'Unavailable from cmduse'),
+    element('div', 'usage-unavailable-copy', 'Unavailable'),
   );
   parent.append(section);
 };

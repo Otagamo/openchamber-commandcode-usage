@@ -20,22 +20,26 @@ inside OpenChamber.
 ## Requirements
 
 - OpenChamber with Extension support
-- Command Code CLI
-- `cmduse`
+- A Command Code login on the same machine
 
-### macOS setup
+### Command Code login
+
+The extension reads your local Command Code login through its service. Sign in
+once with the Command Code CLI:
 
 ```sh
 npm i -g command-code@latest
 cmd login
-brew install JeffreyJYZ/tap/cmduse
 ```
 
-Verify the CLI installation:
+Verify the login file exists:
 
 ```sh
-cmduse -1 --json
+cat ~/.commandcode/auth.json
 ```
+
+If you sign in through the OpenCode Command Code plugin instead, the extension
+reuses that credential automatically; no separate login file is needed.
 
 ## Installation
 
@@ -58,21 +62,20 @@ OpenChamber panel
     ↓
 extension local service
     ↓
-cmduse -1 --json
+Command Code API (api.commandcode.ai)
 ```
 
 The panel calls the extension's local service through the OpenChamber host.
-The service discovers and runs the local `cmduse` executable, then returns its
-parsed JSON response to the panel.
+The service reads the local Command Code login, calls the billing and usage API
+directly, and returns the parsed usage to the panel.
 
 ## Privacy / Security
 
-- The extension does not read `~/.commandcode/auth.json`.
-- The extension does not store a Command Code API key.
-- Usage data comes only from the local `cmduse -1 --json` command.
+- The extension authenticates with your Command Code credential, read in this order: the `COMMAND_CODE_API_KEY` / `COMMANDCODE_API_KEY` / `CMD_API_KEY` environment variables, then `~/.commandcode/auth.json`, then OpenCode's provider store (`~/.local/share/opencode/auth.json`).
+- The API key is read at request time and never stored, logged, or sent anywhere except the Command Code API.
 - The local service listens only on localhost (`127.0.0.1`).
 - The extension does not upload usage data to third-party servers.
-- Child-process stdout/stderr is not returned when execution or JSON parsing fails.
+- API error bodies are not returned to the panel; only a short, fixed message is.
 
 ## Platform compatibility
 
@@ -81,8 +84,8 @@ Verified:
 - macOS Apple Silicon
 - OpenChamber 1.24.x
 
-Other platforms may work when `cmduse` is available on `PATH` or configured
-through `CMDUSE_PATH`, but they are not claimed as verified here.
+Other platforms may work when the Command Code login is present, but they are
+not claimed as verified here.
 
 ## Development
 

@@ -2,15 +2,15 @@
 import http from "node:http";
 
 // service/usage.ts
-import { access as checkAccess, constants as fsConstants } from "node:fs/promises";
-import { execFile as nodeExecFile } from "node:child_process";
-import { delimiter, join } from "node:path";
-import { promisify } from "node:util";
-var DEFAULT_CMDUSE_PATHS = [
-  "/opt/homebrew/bin/cmduse",
-  "/usr/local/bin/cmduse"
-];
-var MAX_OUTPUT_BYTES = 2 * 1024 * 1024;
+import { readFile } from "node:fs/promises";
+import { homedir } from "node:os";
+import { join } from "node:path";
+var API_BASE = "https://api.commandcode.ai";
+var REQUEST_TIMEOUT_MS = 15000;
+var DEFAULT_AUTH_FILE = ".commandcode/auth.json";
+var API_KEY_ENV_VARS = ["COMMAND_CODE_API_KEY", "COMMANDCODE_API_KEY", "CMD_API_KEY"];
+var OPENCODE_AUTH_FILE = ".local/share/opencode/auth.json";
+var OPENCODE_PROVIDER_IDS = ["commandcode", "command-code"];
 
 class UsageError extends Error {
   kind;
@@ -20,65 +20,201 @@ class UsageError extends Error {
     this.kind = kind;
   }
 }
-var defaultAccess = async (candidate) => {
-  await checkAccess(candidate, fsConstants.X_OK);
-};
-var candidatesFor = (env, fixedPaths) => {
-  const candidates = [];
-  const configured = env.CMDUSE_PATH?.trim();
-  if (configured)
-    candidates.push(configured);
-  candidates.push(...fixedPaths);
-  for (const directory of (env.PATH ?? "").split(delimiter)) {
-    if (directory)
-      candidates.push(join(directory, "cmduse"));
-  }
-  return [...new Set(candidates)];
-};
-var discoverCmduse = async (options = {}) => {
-  const env = options.env ?? process.env;
-  const fixedPaths = options.fixedPaths ?? DEFAULT_CMDUSE_PATHS;
-  const access = options.access ?? defaultAccess;
-  for (const candidate of candidatesFor(env, fixedPaths)) {
-    try {
-      await access(candidate);
-      return candidate;
-    } catch {}
-  }
-  throw new UsageError("not-found", "cmduse not found");
-};
-var defaultExecFile = async (file, args, options) => promisify(nodeExecFile)(file, args, options);
 var isRecord = (value) => typeof value === "object" && value !== null && !Array.isArray(value);
-var runUsage = async (options = {}) => {
-  const env = options.env ?? process.env;
-  let executable;
-  try {
-    executable = await (options.discover ?? (() => discoverCmduse({ env })))();
-  } catch (error) {
-    if (error instanceof UsageError)
-      throw error;
-    throw new UsageError("not-found", "cmduse not found");
+var PLAN_RULES = [
+  { needles: ["enterprise"], name: "Enterprise" },
+  { needles: ["provider"], name: "Provider" },
+  { needles: ["team"], name: "Team Pro" },
+  { needles: ["ultra"], name: "Ultra" },
+  { needles: ["max", "20"], name: "Max 20x" },
+  { needles: ["max"], name: "Max 10x" },
+  { needles: ["goat"], name: "GOAT" },
+  { needles: ["pro"], name: "Pro" },
+  { needles: ["go"], name: "Go" }
+];
+var DEFAULT_PLAN_NAME = "Free";
+var PLAN_MONTHLY_CAPS = {
+  "Team Pro": 40,
+  Ultra: 300,
+  "Max 20x": 300,
+  "Max 10x": 150,
+  GOAT: 70,
+  Pro: 80,
+  Go: 10
+};
+var planName = (planId) => {
+  const id = planId.toLowerCase();
+  for (const rule of PLAN_RULES) {
+    if (rule.needles.every((needle) => id.includes(needle)))
+      return rule.name;
   }
-  let result;
+  return DEFAULT_PLAN_NAME;
+};
+var planMonthlyCap = (planId) => PLAN_MONTHLY_CAPS[planName(planId)] ?? null;
+var asNumber = (value) => typeof value === "number" && Number.isFinite(value) ? value : null;
+var asString = (value) => typeof value === "string" ? value : null;
+var isoToMs = (value) => {
+  const text = asString(value);
+  if (!text)
+    return null;
+  const parsed = Date.parse(text);
+  return Number.isFinite(parsed) ? parsed : null;
+};
+var parseWindow = (value) => {
+  if (!isRecord(value))
+    return null;
+  const used = asNumber(value.used);
+  const cap = asNumber(value.cap);
+  if (used === null || cap === null)
+    return null;
+  return { used, cap, exceeded: value.exceeded === true, resetAt: asNumber(value.resetAt) };
+};
+var readKeyFromEnv = (env) => {
+  for (const name of API_KEY_ENV_VARS) {
+    const value = env[name]?.trim();
+    if (value)
+      return value;
+  }
+  return null;
+};
+var readJsonFile = async (path) => {
+  let text;
   try {
-    result = await (options.execFile ?? defaultExecFile)(executable, ["-1", "--json"], {
-      env,
-      encoding: "utf8",
-      maxBuffer: MAX_OUTPUT_BYTES
+    text = await readFile(path, "utf8");
+  } catch {
+    return { found: false, value: null };
+  }
+  try {
+    return { found: true, value: JSON.parse(text.replace(/^\uFEFF/, "")) };
+  } catch {
+    throw new UsageError("auth", "Command Code auth file is invalid");
+  }
+};
+var readLoginFile = async (authFile) => {
+  const { value } = await readJsonFile(authFile);
+  const key = isRecord(value) ? asString(value.apiKey)?.trim() : "";
+  return key || null;
+};
+var readOpencodeStore = async (storeFile) => {
+  const { value } = await readJsonFile(storeFile);
+  if (!isRecord(value))
+    return null;
+  for (const id of OPENCODE_PROVIDER_IDS) {
+    const entry = value[id];
+    if (!isRecord(entry))
+      continue;
+    const key = (asString(entry.access) ?? asString(entry.key) ?? "").trim();
+    if (key)
+      return key;
+  }
+  return null;
+};
+var opencodeAuthPath = (env) => {
+  const xdg = env.XDG_DATA_HOME?.trim();
+  return xdg ? join(xdg, "opencode", "auth.json") : join(homedir(), OPENCODE_AUTH_FILE);
+};
+var readApiKey = async (env, authFile, opencodeAuthFile) => {
+  const fromEnv = readKeyFromEnv(env);
+  if (fromEnv)
+    return fromEnv;
+  const fromLogin = await readLoginFile(authFile);
+  if (fromLogin)
+    return fromLogin;
+  const fromOpencode = await readOpencodeStore(opencodeAuthFile);
+  if (fromOpencode)
+    return fromOpencode;
+  throw new UsageError("auth", "Command Code login not found; run cmd login");
+};
+var getJson = async (doFetch, path, key) => {
+  let response;
+  try {
+    response = await doFetch(`${API_BASE}${path}`, {
+      headers: { Authorization: `Bearer ${key}` },
+      signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS)
     });
   } catch {
-    throw new UsageError("execution", "cmduse execution failed");
+    return { ok: false, auth: false };
   }
-  let parsed;
+  if (response.status === 401 || response.status === 403)
+    return { ok: false, auth: true };
+  if (!response.ok)
+    return { ok: false, auth: false };
   try {
-    parsed = JSON.parse(result.stdout);
+    return { ok: true, body: await response.json() };
   } catch {
-    throw new UsageError("parse", "cmduse returned invalid JSON");
+    return { ok: false, auth: false };
   }
-  if (!isRecord(parsed)) {
-    throw new UsageError("parse", "cmduse returned invalid JSON");
+};
+var emptyPayload = (error) => ({
+  plan: DEFAULT_PLAN_NAME,
+  status: "—",
+  periodEnd: null,
+  periodStartAt: null,
+  periodEndAt: null,
+  monthlyCredits: 0,
+  monthlyCap: null,
+  purchasedCredits: 0,
+  freeCredits: 0,
+  fiveHour: null,
+  weekly: null,
+  summary: { requests: null, cost: null, tokensIn: null, tokensOut: null, successRate: null },
+  error
+});
+var runUsage = async (options = {}) => {
+  const env = options.env ?? process.env;
+  const doFetch = options.fetchImpl ?? fetch;
+  const authFile = options.authFile ?? join(homedir(), DEFAULT_AUTH_FILE);
+  const opencodeAuthFile = options.opencodeAuthFile ?? opencodeAuthPath(env);
+  let key;
+  try {
+    key = await readApiKey(env, authFile, opencodeAuthFile);
+  } catch (error2) {
+    return emptyPayload(error2 instanceof UsageError ? error2.message : "Command Code authentication unavailable");
   }
-  return parsed;
+  const [subResult, creditsResult, summaryResult] = await Promise.all([
+    getJson(doFetch, "/alpha/billing/subscriptions", key),
+    getJson(doFetch, "/alpha/billing/credits", key),
+    getJson(doFetch, "/alpha/usage/summary", key)
+  ]);
+  const results = [subResult, creditsResult, summaryResult];
+  const authFailed = results.some((result) => !result.ok && result.auth);
+  const failed = results.some((result) => !result.ok);
+  const error = authFailed ? "Command Code authentication unavailable; run cmd login" : failed ? "Command Code usage request failed" : null;
+  let planId = "free";
+  let status = "none";
+  let periodStart = null;
+  let periodEnd = null;
+  if (subResult.ok && isRecord(subResult.body) && isRecord(subResult.body.data)) {
+    const data = subResult.body.data;
+    planId = asString(data.planId) ?? planId;
+    status = asString(data.status) ?? status;
+    periodStart = asString(data.currentPeriodStart);
+    periodEnd = asString(data.currentPeriodEnd);
+  }
+  const credits = creditsResult.ok && isRecord(creditsResult.body) && isRecord(creditsResult.body.credits) ? creditsResult.body.credits : null;
+  const limits = creditsResult.ok && isRecord(creditsResult.body) && isRecord(creditsResult.body.windowLimits) ? creditsResult.body.windowLimits : null;
+  const summary = summaryResult.ok && isRecord(summaryResult.body) ? summaryResult.body : null;
+  return {
+    plan: planName(planId),
+    status,
+    periodEnd: periodEnd ? periodEnd.slice(0, 10) : null,
+    periodStartAt: isoToMs(periodStart),
+    periodEndAt: isoToMs(periodEnd),
+    monthlyCredits: credits ? asNumber(credits.monthlyCredits) ?? 0 : 0,
+    monthlyCap: planMonthlyCap(planId),
+    purchasedCredits: credits ? asNumber(credits.purchasedCredits) ?? 0 : 0,
+    freeCredits: credits ? asNumber(credits.freeCredits) ?? 0 : 0,
+    fiveHour: limits ? parseWindow(limits.fiveHour) : null,
+    weekly: limits ? parseWindow(limits.weekly) : null,
+    summary: {
+      requests: summary ? asNumber(summary.totalCount) : null,
+      cost: summary ? asNumber(summary.totalCost) : null,
+      tokensIn: summary ? asNumber(summary.totalTokensIn) : null,
+      tokensOut: summary ? asNumber(summary.totalTokensOut) : null,
+      successRate: summary ? asNumber(summary.successRate) : null
+    },
+    error
+  };
 };
 
 // service/main.ts
@@ -99,11 +235,11 @@ var json = (res, status, body) => {
 var safeUsageFailure = (error) => {
   if (error instanceof UsageError) {
     return {
-      status: error.kind === "not-found" ? 503 : 502,
+      status: error.kind === "auth" ? 503 : 502,
       body: { error: error.message }
     };
   }
-  return { status: 502, body: { error: "cmduse execution failed" } };
+  return { status: 502, body: { error: "Command Code usage failed" } };
 };
 var server = http.createServer((req, res) => {
   if (req.headers.authorization !== `Bearer ${token}`) {

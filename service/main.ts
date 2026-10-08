@@ -20,11 +20,11 @@ const json = (res: http.ServerResponse, status: number, body: unknown): void => 
 const safeUsageFailure = (error: unknown): { status: number; body: { error: string } } => {
   if (error instanceof UsageError) {
     return {
-      status: error.kind === 'not-found' ? 503 : 502,
+      status: error.kind === 'auth' ? 503 : 502,
       body: { error: error.message },
     };
   }
-  return { status: 502, body: { error: 'cmduse execution failed' } };
+  return { status: 502, body: { error: 'Command Code usage failed' } };
 };
 
 const server = http.createServer((req, res) => {

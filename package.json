@@ -1,7 +1,7 @@
 {
   "name": "openchamber-commandcode-usage",
   "version": "1.0.0",
-  "description": "OpenChamber extension that displays Command Code usage from the local cmduse CLI.",
+  "description": "OpenChamber extension that displays Command Code usage from the Command Code API.",
   "license": "MIT",
   "private": true,
   "repository": {
@@ -31,12 +31,7 @@
       },
       "service": {
         "entry": "service/main.js",
-        "runtime": "host",
-        "permissions": {
-          "exec": [
-            "cmduse"
-          ]
-        }
+        "runtime": "host"
       }
     }
   },

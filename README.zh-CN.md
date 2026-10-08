@@ -19,22 +19,26 @@
 ## 使用要求
 
 - 支持 Extension 的 OpenChamber
-- Command Code CLI
-- `cmduse`
+- 同一台机器上的 Command Code 登录
 
-### macOS 安装
+### Command Code 登录
+
+扩展通过 local service 读取本机的 Command Code 登录信息。先用 Command Code CLI
+登录一次：
 
 ```sh
 npm i -g command-code@latest
 cmd login
-brew install JeffreyJYZ/tap/cmduse
 ```
 
-验证 CLI 是否可用：
+确认登录文件存在：
 
 ```sh
-cmduse -1 --json
+cat ~/.commandcode/auth.json
 ```
+
+如果你是通过 OpenCode 的 Command Code 插件登录的，扩展会自动复用该凭据，
+无需另外创建登录文件。
 
 ## 安装
 
@@ -57,20 +61,19 @@ OpenChamber panel
     ↓
 扩展 local service
     ↓
-cmduse -1 --json
+Command Code API (api.commandcode.ai)
 ```
 
-面板通过 OpenChamber host 调用扩展的本地服务。服务发现并执行本机的
-`cmduse`，然后将解析后的 JSON 响应返回给面板。
+面板通过 OpenChamber host 调用扩展的本地服务。服务读取本机的 Command Code
+登录信息，直接调用 billing/usage API，并将解析后的 usage 返回给面板。
 
 ## 隐私 / 安全
 
-- 扩展不会读取 `~/.commandcode/auth.json`。
-- 扩展不会保存 Command Code API key。
-- usage 数据仅来自本机的 `cmduse -1 --json` 命令。
+- 扩展按以下顺序读取并认证 Command Code 凭据：`COMMAND_CODE_API_KEY` / `COMMANDCODE_API_KEY` / `CMD_API_KEY` 环境变量 → `~/.commandcode/auth.json` → OpenCode 的 provider 存储（`~/.local/share/opencode/auth.json`）。
+- API key 仅在请求时读取，不会保存、记录日志，也不会发送到 Command Code API 之外的任何地方。
 - local service 仅监听 localhost（`127.0.0.1`）。
 - 扩展不会向第三方服务器上传 usage 数据。
-- 执行失败或 JSON 解析失败时，不会返回子进程的 stdout/stderr。
+- API 错误正文不会返回给面板，只返回简短的固定消息。
 
 ## 平台兼容性
 
@@ -79,8 +82,7 @@ cmduse -1 --json
 - macOS Apple Silicon
 - OpenChamber 1.24.x
 
-其他平台在 `cmduse` 位于 `PATH` 中，或通过 `CMDUSE_PATH` 配置时，理论上可能可用；
-但目前不宣称已验证。
+其他平台在存在 Command Code 登录信息时，理论上可能可用；但目前不宣称已验证。
 
 ## 开发
 

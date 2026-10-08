@@ -19,22 +19,26 @@ OpenChamber の中で Command Code の使用量を直接確認できる、軽量
 ## 必要条件
 
 - Extension に対応した OpenChamber
-- Command Code CLI
-- `cmduse`
+- 同じマシン上の Command Code ログイン
 
-### macOS のセットアップ
+### Command Code へのログイン
+
+拡張機能は local service を通じて Command Code のログイン情報を読み取ります。
+Command Code CLI で一度ログインしてください。
 
 ```sh
 npm i -g command-code@latest
 cmd login
-brew install JeffreyJYZ/tap/cmduse
 ```
 
-CLI が利用できることを確認します。
+ログインファイルの存在を確認します。
 
 ```sh
-cmduse -1 --json
+cat ~/.commandcode/auth.json
 ```
+
+OpenCode の Command Code プラグインでログインしている場合、拡張機能はその
+資格情報を自動的に再利用します。別途ログインファイルは不要です。
 
 ## インストール
 
@@ -58,21 +62,20 @@ OpenChamber panel
     ↓
 拡張機能の local service
     ↓
-cmduse -1 --json
+Command Code API (api.commandcode.ai)
 ```
 
 パネルは OpenChamber host を通じて拡張機能の local service を呼び出します。
-サービスはローカルの `cmduse` 実行ファイルを探して実行し、解析した JSON を
-パネルに返します。
+サービスはローカルの Command Code ログインを読み取り、billing/usage API を
+直接呼び出して、解析した usage をパネルに返します。
 
 ## プライバシー / セキュリティ
 
-- 拡張機能は `~/.commandcode/auth.json` を読み取りません。
-- Command Code API key を保存しません。
-- usage データはローカルの `cmduse -1 --json` コマンドからのみ取得します。
+- 拡張機能は Command Code の資格情報を次の順で読み取り、認証します：`COMMAND_CODE_API_KEY` / `COMMANDCODE_API_KEY` / `CMD_API_KEY` 環境変数 → `~/.commandcode/auth.json` → OpenCode の provider ストア（`~/.local/share/opencode/auth.json`）。
+- API key はリクエスト時に読み取るだけで、保存・ログ出力・Command Code API 以外への送信は行いません。
 - local service は localhost（`127.0.0.1`）だけで待ち受けます。
 - usage データを第三者のサーバーへアップロードしません。
-- 実行または JSON 解析に失敗した場合、子プロセスの stdout/stderr は返しません。
+- API のエラー本文はパネルへ返さず、短い固定メッセージのみを返します。
 
 ## 対応プラットフォーム
 
@@ -81,8 +84,8 @@ cmduse -1 --json
 - macOS Apple Silicon
 - OpenChamber 1.24.x
 
-その他のプラットフォームは、`cmduse` が `PATH` にあるか `CMDUSE_PATH` で設定されて
-いれば動作する可能性がありますが、検証済みとはしていません。
+その他のプラットフォームは、Command Code のログインがあれば動作する可能性がありますが、
+検証済みとはしていません。
 
 ## 開発
 
