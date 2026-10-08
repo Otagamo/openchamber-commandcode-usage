@@ -13,10 +13,10 @@
 
       html {
         /* Every panel value is rem, so scaling the root scales all text by
-           0.875rem x 1.3. !important is required: the SDK sets this exact
+           0.875rem x 1.25. !important is required: the SDK sets this exact
            inline on documentElement (applyHostReady in main.js) and an
            inline normal declaration would otherwise win. */
-        font-size: 1.1375rem !important;
+        font-size: 1.09375rem !important;
       }
 
       body {
@@ -36,8 +36,8 @@
 
       .usage-app {
         display: flex;
-        /* 420px x 1.3, so the wider text keeps the same room per column. */
-        max-width: 546px;
+        /* 420px x 1.25, so the wider text keeps the same room per column. */
+        max-width: 525px;
         margin: 0 auto;
         flex-direction: column;
         gap: 10px;
@@ -193,7 +193,7 @@
         display: none;
       }
 
-      @media (max-width: 364px) {
+      @media (max-width: 350px) {
         #root {
           padding: 8px;
         }
