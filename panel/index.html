@@ -128,19 +128,9 @@
         display: none;
       }
 
-      .usage-amount,
-      .usage-remaining {
-        font-family: var(--oc-mono);
-        font-variant-numeric: tabular-nums;
-      }
-
-      .usage-amount {
-        font-size: 0.8125rem;
-      }
-
-      .usage-remaining {
-        color: var(--oc-success-text, var(--oc-muted));
-        font-size: 0.75rem;
+      /* Current is the rolling window, so it reads as its own signal. */
+      .usage-current .oc-sdk-progress-fill {
+        background: #166534;
       }
 
       .usage-reset,

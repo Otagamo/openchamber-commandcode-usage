@@ -9,6 +9,8 @@ import { join } from 'node:path';
 const API_BASE = 'https://api.commandcode.ai';
 const REQUEST_TIMEOUT_MS = 15_000;
 const DEFAULT_AUTH_FILE = '.commandcode/auth.json';
+// The Current meter: rolling spend over this window, as a share of the monthly grant.
+const CURRENT_WINDOW_HOURS = 12;
 // The OpenCode Command Code plugin reads COMMAND_CODE_API_KEY and cmduse read
 // CMD_API_KEY; accept every spelling, then fall back to on-disk logins.
 const API_KEY_ENV_VARS = ['COMMAND_CODE_API_KEY', 'COMMANDCODE_API_KEY', 'CMD_API_KEY'] as const;
@@ -33,9 +35,9 @@ const isRecord = (value: unknown): value is Record<string, unknown> => (
   typeof value === 'object' && value !== null && !Array.isArray(value)
 );
 
-// Mirrors cmduse-core's generated plan table (core/plans.json): display-name
-// rules and the single monthly credit pool per plan. Window caps come from the
-// API response, never from here.
+// Display-name rules only. Every money cap comes from the API: the monthly grant
+// is not fixed per plan (it varies with the plan tier, proration and the model
+// pool an account draws from), so assuming one number per plan misreports usage.
 const PLAN_RULES: ReadonlyArray<{ needles: readonly string[]; name: string }> = [
   { needles: ['enterprise'], name: 'Enterprise' },
   { needles: ['provider'], name: 'Provider' },
@@ -50,16 +52,6 @@ const PLAN_RULES: ReadonlyArray<{ needles: readonly string[]; name: string }> = 
 
 const DEFAULT_PLAN_NAME = 'Free';
 
-const PLAN_MONTHLY_CAPS: Readonly<Record<string, number>> = {
-  'Team Pro': 40,
-  Ultra: 300,
-  'Max 20x': 300,
-  'Max 10x': 150,
-  GOAT: 70,
-  Pro: 80,
-  Go: 10,
-};
-
 const planName = (planId: string): string => {
   const id = planId.toLowerCase();
   for (const rule of PLAN_RULES) {
@@ -67,8 +59,6 @@ const planName = (planId: string): string => {
   }
   return DEFAULT_PLAN_NAME;
 };
-
-const planMonthlyCap = (planId: string): number | null => PLAN_MONTHLY_CAPS[planName(planId)] ?? null;
 
 const asNumber = (value: unknown): number | null => (
   typeof value === 'number' && Number.isFinite(value) ? value : null
@@ -84,6 +74,32 @@ const isoToMs = (value: unknown): number | null => {
 };
 
 type ApiWindow = { used: number; cap: number; exceeded: boolean; resetAt: number | null };
+
+/**
+ * Size of the current monthly grant in USD.
+ *
+ * `credits.monthlyCredits` is what is *left*, not the grant, so the total has to
+ * come from the response itself: `monthlyCreditsGranted` when the API reports it,
+ * otherwise the period's monthly-pool spend plus the remaining balance. Returns
+ * null when the two halves are not both present, so the panel can say
+ * "unavailable" instead of inventing a denominator.
+ */
+const monthlyGrant = (
+  credits: Record<string, unknown> | null,
+  summary: Record<string, unknown> | null,
+): number | null => {
+  const granted = credits ? asNumber(credits.monthlyCreditsGranted) : null;
+  if (granted !== null && granted > 0) return granted;
+
+  const remaining = credits ? asNumber(credits.monthlyCredits) : null;
+  // totalMonthlyCredits excludes top-ups; totalCost is the fallback when the
+  // response predates the split, and may include spend from purchased credits.
+  const spent = summary
+    ? asNumber(summary.totalMonthlyCredits) ?? asNumber(summary.totalCost)
+    : null;
+  if (remaining === null || spent === null) return null;
+  return remaining + spent;
+};
 
 const parseWindow = (value: unknown): ApiWindow | null => {
   if (!isRecord(value)) return null;
@@ -197,6 +213,7 @@ const emptyPayload = (error: string | null): UsagePayload => ({
   freeCredits: 0,
   fiveHour: null,
   weekly: null,
+  currentCost: null,
   summary: { requests: null, cost: null, tokensIn: null, tokensOut: null, successRate: null },
   error,
 });
@@ -229,10 +246,14 @@ export const runUsage = async (options: RunUsageOptions = {}): Promise<UsagePayl
     return emptyPayload(error instanceof UsageError ? error.message : 'Command Code authentication unavailable');
   }
 
-  const [subResult, creditsResult, summaryResult] = await Promise.all([
+  const currentSince = new Date(Date.now() - CURRENT_WINDOW_HOURS * 3_600_000).toISOString();
+  const [subResult, creditsResult, summaryResult, currentResult] = await Promise.all([
     getJson(doFetch, '/alpha/billing/subscriptions', key),
     getJson(doFetch, '/alpha/billing/credits', key),
     getJson(doFetch, '/alpha/usage/summary', key),
+    // Same endpoint, narrowed by the API's own since filter: no client-side
+    // history is kept, so the window survives restarts and refresh timing.
+    getJson(doFetch, `/alpha/usage/summary?since=${encodeURIComponent(currentSince)}`, key),
   ]);
 
   const results = [subResult, creditsResult, summaryResult];
@@ -263,6 +284,8 @@ export const runUsage = async (options: RunUsageOptions = {}): Promise<UsagePayl
     ? creditsResult.body.windowLimits
     : null;
   const summary = summaryResult.ok && isRecord(summaryResult.body) ? summaryResult.body : null;
+  // Soft: a failure here costs the Current meter, not the whole panel.
+  const current = currentResult.ok && isRecord(currentResult.body) ? currentResult.body : null;
 
   return {
     plan: planName(planId),
@@ -271,11 +294,12 @@ export const runUsage = async (options: RunUsageOptions = {}): Promise<UsagePayl
     periodStartAt: isoToMs(periodStart),
     periodEndAt: isoToMs(periodEnd),
     monthlyCredits: credits ? asNumber(credits.monthlyCredits) ?? 0 : 0,
-    monthlyCap: planMonthlyCap(planId),
+    monthlyCap: monthlyGrant(credits, summary),
     purchasedCredits: credits ? asNumber(credits.purchasedCredits) ?? 0 : 0,
     freeCredits: credits ? asNumber(credits.freeCredits) ?? 0 : 0,
     fiveHour: limits ? parseWindow(limits.fiveHour) : null,
     weekly: limits ? parseWindow(limits.weekly) : null,
+    currentCost: current ? asNumber(current.totalMonthlyCredits) ?? asNumber(current.totalCost) : null,
     summary: {
       requests: summary ? asNumber(summary.totalCount) : null,
       cost: summary ? asNumber(summary.totalCost) : null,

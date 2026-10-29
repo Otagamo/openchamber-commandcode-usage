@@ -37,7 +37,7 @@ const apiFetch = fetchStub((url) => {
       },
     });
   }
-  if (url.endsWith('/alpha/usage/summary')) {
+  if (url.includes('/alpha/usage/summary')) {
     return response(200, {
       totalCount: 42,
       totalCost: 3.5,
@@ -69,7 +69,8 @@ describe('native Command Code usage', () => {
     });
 
     expect(payload.plan).toBe('GOAT');
-    expect(payload.monthlyCap).toBe(70);
+    // 12.5 remaining + 3.5 spent this period (no monthlyCreditsGranted in the payload).
+    expect(payload.monthlyCap).toBe(16);
     expect(payload.monthlyCredits).toBe(12.5);
     expect(payload.periodEnd).toBe('2026-11-01');
     expect(payload.periodStartAt).toBe(Date.parse('2026-10-01T00:00:00.000Z'));
@@ -178,10 +179,97 @@ describe('native Command Code usage', () => {
     expect(payload.error).toBe('Command Code usage request failed');
   });
 
-  test('exposes a typed UsageError for callers that map failures', () => {
-    const error = new UsageError('auth', 'Command Code login not found; run cmd login');
+  test('exposes a typed UsageError for callers that map failures', () => {    const error = new UsageError('auth', 'Command Code login not found; run cmd login');
 
     expect(error).toBeInstanceOf(UsageError);
     expect(error.kind).toBe('auth');
+  });
+});
+
+describe('monthly grant', () => {
+  const grantFetch = (credits: unknown, summary: unknown) => fetchStub((url) => {
+    if (url.endsWith('/alpha/billing/subscriptions')) {
+      return response(200, { data: { status: 'active', planId: 'individual-goat' } });
+    }
+    if (url.endsWith('/alpha/billing/credits')) return response(200, { credits });
+    return response(200, summary);
+  });
+
+  const run = (credits: unknown, summary: unknown) => runUsage({
+    env: { CMD_API_KEY: 'test-key' },
+    fetchImpl: grantFetch(credits, summary),
+    authFile: MISSING_LOGIN,
+    opencodeAuthFile: MISSING_OPENCODE,
+  });
+
+  test('uses monthlyCreditsGranted when the API reports it', async () => {
+    const payload = await run({ monthlyCredits: 20, monthlyCreditsGranted: 80 }, { totalMonthlyCredits: 60 });
+    expect(payload.monthlyCap).toBe(80);
+  });
+
+  test('derives the grant from monthly-pool spend plus the remaining balance', async () => {
+    // Live GOAT account: 20.7530 remaining, 50.8730 spent, no monthlyCreditsGranted.
+    const payload = await run({ monthlyCredits: 20.7530889939 }, { totalMonthlyCredits: 50.873051867 });
+    expect(payload.monthlyCap).toBeCloseTo(71.6261408609, 6);
+    // Used (cap - remaining) must equal the period spend, not a plan constant.
+    expect((payload.monthlyCap as number) - (payload.monthlyCredits as number)).toBeCloseTo(50.873051867, 6);
+  });
+
+  test('reports no grant instead of inventing one', async () => {
+    const payload = await run({ monthlyCredits: 10 }, {});
+    expect(payload.monthlyCap).toBeNull();
+  });
+});
+
+describe('current window', () => {
+  test('asks for the last 12 hours and reports that spend apart from the period total', async () => {
+    const urls: string[] = [];
+    const payload = await runUsage({
+      env: { CMD_API_KEY: 'test-key' },
+      fetchImpl: fetchStub((url) => {
+        urls.push(url);
+        if (url.endsWith('/alpha/billing/subscriptions')) {
+          return response(200, { data: { status: 'active', planId: 'individual-goat' } });
+        }
+        if (url.endsWith('/alpha/billing/credits')) {
+          return response(200, { credits: { monthlyCredits: 10 } });
+        }
+        if (url.includes('since=')) return response(200, { totalMonthlyCredits: 4.15 });
+        return response(200, { totalMonthlyCredits: 50 });
+      }),
+      authFile: MISSING_LOGIN,
+      opencodeAuthFile: MISSING_OPENCODE,
+    });
+
+    const since = urls.find((url) => url.includes('since='));
+    expect(since).toBeDefined();
+    const at = new Date(new URL(since as string).searchParams.get('since') as string).getTime();
+    const hours = (Date.now() - at) / 3_600_000;
+    expect(hours).toBeGreaterThan(11.9);
+    expect(hours).toBeLessThan(12.1);
+
+    expect(payload.currentCost).toBe(4.15);
+    // The grant keeps using the billing-period spend, not the rolling window.
+    expect(payload.monthlyCap).toBe(60);
+  });
+
+  test('leaves the window empty when that request fails', async () => {
+    const payload = await runUsage({
+      env: { CMD_API_KEY: 'test-key' },
+      fetchImpl: fetchStub((url) => {
+        if (url.includes('since=')) throw new Error('offline');
+        if (url.endsWith('/alpha/billing/subscriptions')) {
+          return response(200, { data: { status: 'active', planId: 'individual-goat' } });
+        }
+        if (url.endsWith('/alpha/billing/credits')) return response(200, { credits: { monthlyCredits: 10 } });
+        return response(200, { totalMonthlyCredits: 50 });
+      }),
+      authFile: MISSING_LOGIN,
+      opencodeAuthFile: MISSING_OPENCODE,
+    });
+
+    expect(payload.currentCost).toBeNull();
+    expect(payload.monthlyCap).toBe(60);
+    expect(payload.error).toBeNull();
   });
 });

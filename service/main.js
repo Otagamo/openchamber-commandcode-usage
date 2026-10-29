@@ -8,6 +8,7 @@ import { join } from "node:path";
 var API_BASE = "https://api.commandcode.ai";
 var REQUEST_TIMEOUT_MS = 15000;
 var DEFAULT_AUTH_FILE = ".commandcode/auth.json";
+var CURRENT_WINDOW_HOURS = 12;
 var API_KEY_ENV_VARS = ["COMMAND_CODE_API_KEY", "COMMANDCODE_API_KEY", "CMD_API_KEY"];
 var OPENCODE_AUTH_FILE = ".local/share/opencode/auth.json";
 var OPENCODE_PROVIDER_IDS = ["commandcode", "command-code"];
@@ -33,15 +34,6 @@ var PLAN_RULES = [
   { needles: ["go"], name: "Go" }
 ];
 var DEFAULT_PLAN_NAME = "Free";
-var PLAN_MONTHLY_CAPS = {
-  "Team Pro": 40,
-  Ultra: 300,
-  "Max 20x": 300,
-  "Max 10x": 150,
-  GOAT: 70,
-  Pro: 80,
-  Go: 10
-};
 var planName = (planId) => {
   const id = planId.toLowerCase();
   for (const rule of PLAN_RULES) {
@@ -50,7 +42,6 @@ var planName = (planId) => {
   }
   return DEFAULT_PLAN_NAME;
 };
-var planMonthlyCap = (planId) => PLAN_MONTHLY_CAPS[planName(planId)] ?? null;
 var asNumber = (value) => typeof value === "number" && Number.isFinite(value) ? value : null;
 var asString = (value) => typeof value === "string" ? value : null;
 var isoToMs = (value) => {
@@ -59,6 +50,16 @@ var isoToMs = (value) => {
     return null;
   const parsed = Date.parse(text);
   return Number.isFinite(parsed) ? parsed : null;
+};
+var monthlyGrant = (credits, summary) => {
+  const granted = credits ? asNumber(credits.monthlyCreditsGranted) : null;
+  if (granted !== null && granted > 0)
+    return granted;
+  const remaining = credits ? asNumber(credits.monthlyCredits) : null;
+  const spent = summary ? asNumber(summary.totalMonthlyCredits) ?? asNumber(summary.totalCost) : null;
+  if (remaining === null || spent === null)
+    return null;
+  return remaining + spent;
 };
 var parseWindow = (value) => {
   if (!isRecord(value))
@@ -157,6 +158,7 @@ var emptyPayload = (error) => ({
   freeCredits: 0,
   fiveHour: null,
   weekly: null,
+  currentCost: null,
   summary: { requests: null, cost: null, tokensIn: null, tokensOut: null, successRate: null },
   error
 });
@@ -171,10 +173,12 @@ var runUsage = async (options = {}) => {
   } catch (error2) {
     return emptyPayload(error2 instanceof UsageError ? error2.message : "Command Code authentication unavailable");
   }
-  const [subResult, creditsResult, summaryResult] = await Promise.all([
+  const currentSince = new Date(Date.now() - CURRENT_WINDOW_HOURS * 3600000).toISOString();
+  const [subResult, creditsResult, summaryResult, currentResult] = await Promise.all([
     getJson(doFetch, "/alpha/billing/subscriptions", key),
     getJson(doFetch, "/alpha/billing/credits", key),
-    getJson(doFetch, "/alpha/usage/summary", key)
+    getJson(doFetch, "/alpha/usage/summary", key),
+    getJson(doFetch, `/alpha/usage/summary?since=${encodeURIComponent(currentSince)}`, key)
   ]);
   const results = [subResult, creditsResult, summaryResult];
   const authFailed = results.some((result) => !result.ok && result.auth);
@@ -194,6 +198,7 @@ var runUsage = async (options = {}) => {
   const credits = creditsResult.ok && isRecord(creditsResult.body) && isRecord(creditsResult.body.credits) ? creditsResult.body.credits : null;
   const limits = creditsResult.ok && isRecord(creditsResult.body) && isRecord(creditsResult.body.windowLimits) ? creditsResult.body.windowLimits : null;
   const summary = summaryResult.ok && isRecord(summaryResult.body) ? summaryResult.body : null;
+  const current = currentResult.ok && isRecord(currentResult.body) ? currentResult.body : null;
   return {
     plan: planName(planId),
     status,
@@ -201,11 +206,12 @@ var runUsage = async (options = {}) => {
     periodStartAt: isoToMs(periodStart),
     periodEndAt: isoToMs(periodEnd),
     monthlyCredits: credits ? asNumber(credits.monthlyCredits) ?? 0 : 0,
-    monthlyCap: planMonthlyCap(planId),
+    monthlyCap: monthlyGrant(credits, summary),
     purchasedCredits: credits ? asNumber(credits.purchasedCredits) ?? 0 : 0,
     freeCredits: credits ? asNumber(credits.freeCredits) ?? 0 : 0,
     fiveHour: limits ? parseWindow(limits.fiveHour) : null,
     weekly: limits ? parseWindow(limits.weekly) : null,
+    currentCost: current ? asNumber(current.totalMonthlyCredits) ?? asNumber(current.totalCost) : null,
     summary: {
       requests: summary ? asNumber(summary.totalCount) : null,
       cost: summary ? asNumber(summary.totalCost) : null,

@@ -25,11 +25,12 @@ type UsageSummary = {
 type Usage = {
   plan: string;
   status: string;
-  monthlyCap: number;
+  monthlyCap: number | null;
   monthlyCredits: number;
   periodEnd: string;
   fiveHour: WindowUsage | null;
   weekly: WindowUsage | null;
+  currentCost: number | null;
   summary: UsageSummary;
 };
 
@@ -102,7 +103,8 @@ const parseUsage = (body: string): Usage => {
   if (
     typeof data.plan !== 'string' ||
     typeof data.status !== 'string' ||
-    !finite(data.monthlyCap) ||
+    (data.monthlyCap !== null && !finite(data.monthlyCap)) ||
+    (data.currentCost !== null && !finite(data.currentCost)) ||
     !finite(data.monthlyCredits) ||
     typeof data.periodEnd !== 'string' ||
     !summary ||
@@ -118,11 +120,12 @@ const parseUsage = (body: string): Usage => {
   return {
     plan: data.plan,
     status: data.status,
-    monthlyCap: data.monthlyCap,
+    monthlyCap: data.monthlyCap === null ? null : data.monthlyCap,
     monthlyCredits: data.monthlyCredits,
     periodEnd: data.periodEnd,
     fiveHour: readWindow(data.fiveHour, '5-hour'),
     weekly: readWindow(data.weekly, 'weekly'),
+    currentCost: data.currentCost === null ? null : data.currentCost,
     summary: {
       cost: summary.cost,
       requests: summary.requests,
@@ -243,15 +246,15 @@ const addMeter = (
   used: number,
   cap: number,
   resetAt?: number,
+  className?: string,
 ): MountHandle => {
-  const section = element('section', 'usage-section');
+  const section = element('section', className ? `usage-section ${className}` : 'usage-section');
   const header = element('div', 'usage-heading');
   const percent = percentage(used, cap);
   header.append(element('h2', undefined, title), element('span', 'usage-percent', formatPercent(percent)));
   const progressSlot = element('div', 'usage-progress');
   const progress = mountProgress(progressSlot, { value: percent });
-  const amount = element('div', 'usage-amount', `${formatMoney(used)} / ${formatMoney(cap)}`);
-  section.append(header, progressSlot, amount);
+  section.append(header, progressSlot);
   if (resetAt !== undefined) {
     const reset = formatReset(resetAt);
     const resetNode = element('div', 'usage-reset', reset.text);
@@ -325,12 +328,18 @@ const createApp = (mount: HTMLElement): { refresh: () => Promise<void> } => {
 
   const render = (usage: Usage): void => {
     clearContent();
-    const monthlyUsed = Math.max(0, usage.monthlyCap - usage.monthlyCredits);
-    contentHandles.push(addMeter(content, 'Monthly', monthlyUsed, usage.monthlyCap));
-    const monthlyRemaining = element('div', 'usage-remaining', `${formatMoney(Math.max(0, usage.monthlyCredits))} remaining`);
-    content.lastElementChild?.append(monthlyRemaining);
-    const period = element('div', 'usage-period', `Period ends ${usage.periodEnd}`);
-    content.lastElementChild?.append(period);
+    // Share of the monthly grant spent in the last few hours, not a cap of its own.
+    if (usage.currentCost !== null && usage.monthlyCap !== null) {
+      contentHandles.push(addMeter(content, 'Current Usage (12 hours)', usage.currentCost, usage.monthlyCap, undefined, 'usage-current'));
+    } else addUnavailableMeter(content, 'Current Usage (12 hours)');
+
+    if (usage.monthlyCap === null) addUnavailableMeter(content, 'Monthly');
+    else {
+      const monthlyUsed = Math.max(0, usage.monthlyCap - usage.monthlyCredits);
+      contentHandles.push(addMeter(content, 'Monthly', monthlyUsed, usage.monthlyCap));
+      const period = element('div', 'usage-period', `Period ends ${usage.periodEnd}`);
+      content.lastElementChild?.append(period);
+    }
 
     if (usage.fiveHour) addMeter(content, '5-hour', usage.fiveHour.used, usage.fiveHour.cap, usage.fiveHour.resetAt);
     else addUnavailableMeter(content, '5-hour');
