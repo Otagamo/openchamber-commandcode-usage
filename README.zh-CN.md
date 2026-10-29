@@ -19,26 +19,19 @@
 ## 使用要求
 
 - 支持 Extension 的 OpenChamber
-- 同一台机器上的 Command Code 登录
+- Command Code 的 API 密钥，或同一台机器上的 Command Code 登录
 
-### Command Code 登录
+### 密钥来源
 
-扩展通过 local service 读取本机的 Command Code 登录信息。先用 Command Code CLI
-登录一次：
+扩展按以下顺序查找密钥：
 
-```sh
-npm i -g command-code@latest
-cmd login
-```
+1. **Settings → Integrations → Command Code**（推荐）。`Authorization` 头由
+   OpenChamber 添加，密钥不会从磁盘读取。
+2. `~/.commandcode/auth.json`（`{"apiKey": "…"}`）。在本机登录 Command Code 时写入。
+3. 通过 OpenCode 的 Command Code 插件登录时的提供商存储。
 
-确认登录文件存在：
-
-```sh
-cat ~/.commandcode/auth.json
-```
-
-如果你是通过 OpenCode 的 Command Code 插件登录的，扩展会自动复用该凭据，
-无需另外创建登录文件。
+只有在扩展以 `network` 权限获得批准后才会出现 Integrations 卡片。没有密钥或
+API 拒绝该密钥时，扩展到上面的文件回退。
 
 ## 安装
 

@@ -3,6 +3,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
 import { runUsage, UsageError } from '../service/usage.ts';
+import { API_PATHS } from '../shared/usage-payload.ts';
 
 const response = (status: number, body: unknown) => ({
   status,
@@ -141,7 +142,7 @@ describe('native Command Code usage', () => {
       opencodeAuthFile: MISSING_OPENCODE,
     });
 
-    expect(payload.error).toBe('Command Code auth file is invalid');
+    expect(payload.error).toBe('The Command Code credentials file cannot be read.');
   });
 
   test('reports a missing login as an auth error without throwing', async () => {
@@ -151,7 +152,7 @@ describe('native Command Code usage', () => {
       opencodeAuthFile: MISSING_OPENCODE,
     });
 
-    expect(payload.error).toBe('Command Code login not found; run cmd login');
+    expect(payload.error).toBe('Command Code credentials not found. Add your API key in Settings → Integrations → Command Code.');
     expect(payload.plan).toBe('Free');
     expect(payload.monthlyCap).toBeNull();
   });
@@ -163,7 +164,7 @@ describe('native Command Code usage', () => {
       opencodeAuthFile: MISSING_OPENCODE,
     });
 
-    expect(payload.error).toBe('Command Code authentication unavailable; run cmd login');
+    expect(payload.error).toBe('Command Code rejected the API key. Check it in Settings → Integrations → Command Code.');
     expect(payload.plan).toBe('Free');
   });
 
@@ -179,7 +180,8 @@ describe('native Command Code usage', () => {
     expect(payload.error).toBe('Command Code usage request failed');
   });
 
-  test('exposes a typed UsageError for callers that map failures', () => {    const error = new UsageError('auth', 'Command Code login not found; run cmd login');
+  test('exposes a typed UsageError for callers that map failures', () => {
+    const error = new UsageError('auth', 'Command Code credentials not found. Add your API key in Settings → Integrations → Command Code.');
 
     expect(error).toBeInstanceOf(UsageError);
     expect(error.kind).toBe('auth');
@@ -271,5 +273,19 @@ describe('current window', () => {
     expect(payload.currentCost).toBeNull();
     expect(payload.monthlyCap).toBe(60);
     expect(payload.error).toBeNull();
+  });
+});
+
+describe('api paths', () => {
+  test('satisfy the host guest-request rules and stay on the integration origin', () => {
+    for (const path of Object.values(API_PATHS)) {
+      // The host's isGuestRequestPath rejects a path that does not start with
+      // '/', so a relative path never reaches the network.
+      expect(path.startsWith('/')).toBe(true);
+      expect(path.includes('\\')).toBe(false);
+      expect(path.includes('://')).toBe(false);
+      expect(path.split('/').some((segment) => segment === '.' || segment === '..')).toBe(false);
+      expect(new URL(path, 'https://api.commandcode.ai/').origin).toBe('https://api.commandcode.ai');
+    }
   });
 });

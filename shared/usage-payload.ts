@@ -4,6 +4,17 @@
 
 export type UsagePayload = Record<string, unknown>;
 
+/**
+ * API paths. The leading slash is required: the host's `isGuestRequestPath`
+ * rejects a path that does not start with one, so `host.request` would fail
+ * before it ever reached the network.
+ */
+export const API_PATHS = {
+  subscriptions: '/alpha/billing/subscriptions',
+  credits: '/alpha/billing/credits',
+  summary: '/alpha/usage/summary',
+} as const;
+
 /** The Current meter: rolling spend over this window, as a share of the monthly grant. */
 export const CURRENT_WINDOW_HOURS = 12;
 

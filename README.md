@@ -20,37 +20,22 @@ inside OpenChamber.
 ## Requirements
 
 - OpenChamber with Extension support
-- A Command Code login on the same machine
+- A Command Code API key, or a Command Code sign-in on the same machine
 
-### Command Code login
+### Where the key comes from
 
-The extension reads your local Command Code login through its service. Sign in
-once with the Command Code CLI:
+The extension looks for one, in this order:
 
-```sh
-npm i -g command-code@latest
-cmd login
-```
+1. **Settings → Integrations → Command Code** (preferred). OpenChamber adds the
+   `Authorization` header itself, so the key is never read from disk.
+2. `~/.commandcode/auth.json` (`{"apiKey": "…"}`), written when you sign in to
+   Command Code on this machine.
+3. OpenCode's provider store, when you signed in through its Command Code
+   plugin.
 
-Verify the login file exists:
-
-```sh
-cat ~/.commandcode/auth.json
-```
-
-If you sign in through the OpenCode Command Code plugin instead, the extension
-reuses that credential automatically; no separate login file is needed.
-
-### API key in Integrations (preferred)
-
-The panel prefers a key stored in OpenChamber:
-
-1. **Settings → Integrations → Command Code**.
-2. Paste the API key and save.
-
-OpenChamber then adds the `Authorization` header itself on every call to
-`api.commandcode.ai`, so no key is read from disk. Without a stored key, or
-when the API rejects it, the panel falls back to the login file above.
+The Integrations card is only offered once the extension is approved with the
+`network` capability. Without a stored key, or when the API rejects it, the
+panel falls back to the files above.
 
 Environment variables cannot be used: the host starts an extension service with
 a filtered environment (`PATH`, `HOME`, locale, temp dirs), so

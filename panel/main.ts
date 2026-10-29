@@ -7,7 +7,7 @@ import {
   mountProgress,
   mountSpinner,
 } from '@openchamber/sdk/ui';
-import { buildPayload, CURRENT_WINDOW_HOURS } from '../shared/usage-payload.ts';
+import { API_PATHS, buildPayload, CURRENT_WINDOW_HOURS } from '../shared/usage-payload.ts';
 
 type WindowUsage = {
   cap: number;
@@ -96,7 +96,7 @@ const parseUsage = (body: string): Usage => {
     // so surfacing it tells the user which failure this actually is.
     throw new UsageDataError(
       'authentication',
-      typeof data.error === 'string' ? data.error : 'Command Code authentication unavailable; run cmd login',
+      typeof data.error === 'string' ? data.error : 'Command Code authentication failed.',
     );
   }
 
@@ -193,15 +193,8 @@ const serviceError = (status: number, body: string): string => {
     // Use only the HTTP status below. Never echo an arbitrary service body.
   }
 
-  if (reported === 'Command Code login not found; run cmd login' || status === 503) {
-    return 'Command Code login not found. Run `cmd login`, then Refresh.';
-  }
-  if (reported === 'Command Code auth file is invalid') {
-    return 'Command Code auth file is invalid. Run `cmd login` again, then Refresh.';
-  }
-  if (reported === 'Command Code usage request failed') {
-    return 'Could not reach the Command Code API. Check your connection and try Refresh.';
-  }
+  // The service writes fixed, non-sensitive phrases meant for the user.
+  if (reported) return reported;
   if (status === 401) return 'Local service authorization failed. Re-open the extension and try Refresh.';
   return `Local service returned HTTP ${status}. Try Refresh.`;
 };
@@ -232,22 +225,27 @@ const readJsonBody = (body: string): unknown => {
   }
 };
 
+const INTEGRATION_KEY_REJECTED = 'Integrations rejected the Command Code API key. Paste a valid key in Settings → Integrations → Command Code, then Refresh.';
+
 /**
  * Preferred path: the key lives in OpenChamber's Integrations, which adds the
- * Authorization header to these calls. Returns null whenever that is not
- * available (no token stored, a rejected key, no network grant), so the
- * service below answers instead.
+ * Authorization header to these calls. Returns no usage whenever that is not
+ * available (no token stored, no network grant), so the service below answers
+ * instead; `rejected` remembers a 401/403 so the fallback error does not hide
+ * the real cause.
  */
-const loadViaIntegration = async (): Promise<Usage | null> => {
+const loadViaIntegration = async (): Promise<{ usage: Usage | null; rejected: boolean }> => {
   const since = new Date(Date.now() - CURRENT_WINDOW_HOURS * 3_600_000).toISOString();
   try {
     const [sub, credits, summary, current] = await Promise.all([
-      host.request({ method: 'GET', path: 'alpha/billing/subscriptions' }),
-      host.request({ method: 'GET', path: 'alpha/billing/credits' }),
-      host.request({ method: 'GET', path: 'alpha/usage/summary' }),
-      host.request({ method: 'GET', path: 'alpha/usage/summary', query: { since } }),
+      host.request({ method: 'GET', path: API_PATHS.subscriptions }),
+      host.request({ method: 'GET', path: API_PATHS.credits }),
+      host.request({ method: 'GET', path: API_PATHS.summary }),
+      host.request({ method: 'GET', path: API_PATHS.summary, query: { since } }),
     ]);
-    if ([sub, credits, summary, current].some((one) => one.status < 200 || one.status >= 300)) return null;
+    const responses = [sub, credits, summary, current];
+    const rejected = responses.some((one) => one.status === 401 || one.status === 403);
+    if (responses.some((one) => one.status < 200 || one.status >= 300)) return { usage: null, rejected };
 
     const payload = buildPayload(
       {
@@ -258,23 +256,25 @@ const loadViaIntegration = async (): Promise<Usage | null> => {
       },
       null,
     );
-    return parseUsage(JSON.stringify(payload));
+    return { usage: parseUsage(JSON.stringify(payload)), rejected: false };
   } catch {
-    return null;
+    return { usage: null, rejected: false };
   }
 };
 
 const loadUsage = async (): Promise<Usage> => {
-  const viaIntegration = await loadViaIntegration();
-  if (viaIntegration) return viaIntegration;
+  const integration = await loadViaIntegration();
+  if (integration.usage) return integration.usage;
 
   let response: { status: number; body: string };
   try {
     response = await host.serviceRequest({ method: 'GET', path: '/usage' });
   } catch (error) {
-    throw new UsageDataError('invalid', hostError(error));
+    throw new UsageDataError('invalid', integration.rejected ? INTEGRATION_KEY_REJECTED : hostError(error));
   }
-  if (response.status !== 200) throw new UsageDataError('invalid', serviceError(response.status, response.body));
+  if (response.status !== 200) {
+    throw new UsageDataError('invalid', integration.rejected ? INTEGRATION_KEY_REJECTED : serviceError(response.status, response.body));
+  }
   return parseUsage(response.body);
 };
 

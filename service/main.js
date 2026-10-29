@@ -7,6 +7,11 @@ import { homedir } from "node:os";
 import { join } from "node:path";
 
 // shared/usage-payload.ts
+var API_PATHS = {
+  subscriptions: "/alpha/billing/subscriptions",
+  credits: "/alpha/billing/credits",
+  summary: "/alpha/usage/summary"
+};
 var CURRENT_WINDOW_HOURS = 12;
 var isRecord = (value) => typeof value === "object" && value !== null && !Array.isArray(value);
 var PLAN_RULES = [
@@ -147,7 +152,7 @@ var readJsonFile = async (path) => {
   try {
     return { found: true, value: JSON.parse(text.replace(/^\uFEFF/, "")) };
   } catch {
-    throw new UsageError("auth", "Command Code auth file is invalid");
+    throw new UsageError("auth", "The Command Code credentials file cannot be read.");
   }
 };
 var readLoginFile = async (authFile) => {
@@ -183,7 +188,7 @@ var readApiKey = async (env, authFile, opencodeAuthFile) => {
   const fromOpencode = await readOpencodeStore(opencodeAuthFile);
   if (fromOpencode)
     return fromOpencode;
-  throw new UsageError("auth", "Command Code login not found; run cmd login");
+  throw new UsageError("auth", "Command Code credentials not found. Add your API key in Settings → Integrations → Command Code.");
 };
 var getJson = async (doFetch, path, key) => {
   let response;
@@ -218,15 +223,15 @@ var runUsage = async (options = {}) => {
   }
   const currentSince = new Date(Date.now() - CURRENT_WINDOW_HOURS * 3600000).toISOString();
   const [subResult, creditsResult, summaryResult, currentResult] = await Promise.all([
-    getJson(doFetch, "/alpha/billing/subscriptions", key),
-    getJson(doFetch, "/alpha/billing/credits", key),
-    getJson(doFetch, "/alpha/usage/summary", key),
-    getJson(doFetch, `/alpha/usage/summary?since=${encodeURIComponent(currentSince)}`, key)
+    getJson(doFetch, API_PATHS.subscriptions, key),
+    getJson(doFetch, API_PATHS.credits, key),
+    getJson(doFetch, API_PATHS.summary, key),
+    getJson(doFetch, `${API_PATHS.summary}?since=${encodeURIComponent(currentSince)}`, key)
   ]);
   const results = [subResult, creditsResult, summaryResult];
   const authFailed = results.some((result) => !result.ok && result.auth);
   const failed = results.some((result) => !result.ok);
-  const error = authFailed ? "Command Code authentication unavailable; run cmd login" : failed ? "Command Code usage request failed" : null;
+  const error = authFailed ? "Command Code rejected the API key. Check it in Settings → Integrations → Command Code." : failed ? "Command Code usage request failed" : null;
   return buildPayload({
     subscription: subResult.ok ? subResult.body : null,
     creditsBody: creditsResult.ok ? creditsResult.body : null,

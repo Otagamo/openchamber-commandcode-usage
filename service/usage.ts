@@ -2,6 +2,7 @@ import { readFile } from 'node:fs/promises';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
 import {
+  API_PATHS,
   buildPayload,
   CURRENT_WINDOW_HOURS,
   emptyPayload,
@@ -58,11 +59,11 @@ const readJsonFile = async (path: string): Promise<{ found: boolean; value: unkn
     // A BOM from Windows editors would make JSON.parse throw.
     return { found: true, value: JSON.parse(text.replace(/^\uFEFF/, '')) };
   } catch {
-    throw new UsageError('auth', 'Command Code auth file is invalid');
+    throw new UsageError('auth', 'The Command Code credentials file cannot be read.');
   }
 };
 
-/** `~/.commandcode/auth.json` (written by `cmd login`). */
+/** `~/.commandcode/auth.json`, written when you sign in to Command Code here. */
 const readLoginFile = async (authFile: string): Promise<string | null> => {
   const { value } = await readJsonFile(authFile);
   const key = isRecord(value) ? asString(value.apiKey)?.trim() : '';
@@ -101,7 +102,7 @@ const readApiKey = async (
   const fromOpencode = await readOpencodeStore(opencodeAuthFile);
   if (fromOpencode) return fromOpencode;
 
-  throw new UsageError('auth', 'Command Code login not found; run cmd login');
+  throw new UsageError('auth', 'Command Code credentials not found. Add your API key in Settings → Integrations → Command Code.');
 };
 
 type Fetched = { ok: true; body: unknown } | { ok: false; auth: boolean };
@@ -159,19 +160,19 @@ export const runUsage = async (options: RunUsageOptions = {}): Promise<UsagePayl
 
   const currentSince = new Date(Date.now() - CURRENT_WINDOW_HOURS * 3_600_000).toISOString();
   const [subResult, creditsResult, summaryResult, currentResult] = await Promise.all([
-    getJson(doFetch, '/alpha/billing/subscriptions', key),
-    getJson(doFetch, '/alpha/billing/credits', key),
-    getJson(doFetch, '/alpha/usage/summary', key),
+    getJson(doFetch, API_PATHS.subscriptions, key),
+    getJson(doFetch, API_PATHS.credits, key),
+    getJson(doFetch, API_PATHS.summary, key),
     // Same endpoint, narrowed by the API's own since filter: no client-side
     // history is kept, so the window survives restarts and refresh timing.
-    getJson(doFetch, `/alpha/usage/summary?since=${encodeURIComponent(currentSince)}`, key),
+    getJson(doFetch, `${API_PATHS.summary}?since=${encodeURIComponent(currentSince)}`, key),
   ]);
 
   const results = [subResult, creditsResult, summaryResult];
   const authFailed = results.some((result) => !result.ok && result.auth);
   const failed = results.some((result) => !result.ok);
   const error = authFailed
-    ? 'Command Code authentication unavailable; run cmd login'
+    ? 'Command Code rejected the API key. Check it in Settings → Integrations → Command Code.'
     : failed
       ? 'Command Code usage request failed'
       : null;

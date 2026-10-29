@@ -19,26 +19,20 @@ OpenChamber の中で Command Code の使用量を直接確認できる、軽量
 ## 必要条件
 
 - Extension に対応した OpenChamber
-- 同じマシン上の Command Code ログイン
+- Command Code の API キー、または同じマシンでの Command Code ログイン
 
-### Command Code へのログイン
+### API キーの取得元
 
-拡張機能は local service を通じて Command Code のログイン情報を読み取ります。
-Command Code CLI で一度ログインしてください。
+拡張機能は次の順にキーを探します。
 
-```sh
-npm i -g command-code@latest
-cmd login
-```
+1. **Settings → Integrations → Command Code**（推奨）。`Authorization` ヘッダーは
+   OpenChamber が付与するため、キーをディスクから読みません。
+2. `~/.commandcode/auth.json`（`{"apiKey": "…"}`）。このマシンで Command Code に
+   ログインすると作成されます。
+3. OpenCode の Command Code プラグインでログインした場合のプロバイダーストア。
 
-ログインファイルの存在を確認します。
-
-```sh
-cat ~/.commandcode/auth.json
-```
-
-OpenCode の Command Code プラグインでログインしている場合、拡張機能はその
-資格情報を自動的に再利用します。別途ログインファイルは不要です。
+Integrations カードは、拡張機能が `network` 権限で承認された後に表示されます。
+キーが無い場合や API が拒否した場合は、上記のファイルにフォールバックします。
 
 ## インストール
 
