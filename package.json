@@ -23,6 +23,14 @@
       "openchamber": ">=1.24.0"
     },
     "contributes": {
+      "integration": {
+        "name": "Command Code",
+        "description": "Reads the Command Code billing API for the usage panel.",
+        "token": {
+          "apiOrigin": "https://api.commandcode.ai",
+          "scheme": "bearer"
+        }
+      },
       "panel": {
         "id": "commandcode-usage",
         "name": "Command Code Usage",

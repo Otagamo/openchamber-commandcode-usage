@@ -5,22 +5,9 @@ import http from "node:http";
 import { readFile } from "node:fs/promises";
 import { homedir } from "node:os";
 import { join } from "node:path";
-var API_BASE = "https://api.commandcode.ai";
-var REQUEST_TIMEOUT_MS = 15000;
-var DEFAULT_AUTH_FILE = ".commandcode/auth.json";
-var CURRENT_WINDOW_HOURS = 12;
-var API_KEY_ENV_VARS = ["COMMAND_CODE_API_KEY", "COMMANDCODE_API_KEY", "CMD_API_KEY"];
-var OPENCODE_AUTH_FILE = ".local/share/opencode/auth.json";
-var OPENCODE_PROVIDER_IDS = ["commandcode", "command-code"];
 
-class UsageError extends Error {
-  kind;
-  constructor(kind, message) {
-    super(message);
-    this.name = "UsageError";
-    this.kind = kind;
-  }
-}
+// shared/usage-payload.ts
+var CURRENT_WINDOW_HOURS = 12;
 var isRecord = (value) => typeof value === "object" && value !== null && !Array.isArray(value);
 var PLAN_RULES = [
   { needles: ["enterprise"], name: "Enterprise" },
@@ -51,6 +38,15 @@ var isoToMs = (value) => {
   const parsed = Date.parse(text);
   return Number.isFinite(parsed) ? parsed : null;
 };
+var parseWindow = (value) => {
+  if (!isRecord(value))
+    return null;
+  const used = asNumber(value.used);
+  const cap = asNumber(value.cap);
+  if (used === null || cap === null)
+    return null;
+  return { used, cap, exceeded: value.exceeded === true, resetAt: asNumber(value.resetAt) };
+};
 var monthlyGrant = (credits, summary) => {
   const granted = credits ? asNumber(credits.monthlyCreditsGranted) : null;
   if (granted !== null && granted > 0)
@@ -61,15 +57,78 @@ var monthlyGrant = (credits, summary) => {
     return null;
   return remaining + spent;
 };
-var parseWindow = (value) => {
-  if (!isRecord(value))
-    return null;
-  const used = asNumber(value.used);
-  const cap = asNumber(value.cap);
-  if (used === null || cap === null)
-    return null;
-  return { used, cap, exceeded: value.exceeded === true, resetAt: asNumber(value.resetAt) };
+var emptyPayload = (error) => ({
+  plan: DEFAULT_PLAN_NAME,
+  status: "—",
+  periodEnd: null,
+  periodStartAt: null,
+  periodEndAt: null,
+  monthlyCredits: 0,
+  monthlyCap: null,
+  purchasedCredits: 0,
+  freeCredits: 0,
+  fiveHour: null,
+  weekly: null,
+  currentCost: null,
+  summary: { requests: null, cost: null, tokensIn: null, tokensOut: null, successRate: null },
+  error
+});
+var buildPayload = ({ subscription, creditsBody, summaryBody, currentBody }, error) => {
+  let planId = "free";
+  let status = "none";
+  let periodStart = null;
+  let periodEnd = null;
+  if (isRecord(subscription) && isRecord(subscription.data)) {
+    const data = subscription.data;
+    planId = asString(data.planId) ?? planId;
+    status = asString(data.status) ?? status;
+    periodStart = asString(data.currentPeriodStart);
+    periodEnd = asString(data.currentPeriodEnd);
+  }
+  const credits = isRecord(creditsBody) && isRecord(creditsBody.credits) ? creditsBody.credits : null;
+  const limits = isRecord(creditsBody) && isRecord(creditsBody.windowLimits) ? creditsBody.windowLimits : null;
+  const summary = isRecord(summaryBody) ? summaryBody : null;
+  const current = isRecord(currentBody) ? currentBody : null;
+  return {
+    plan: planName(planId),
+    status,
+    periodEnd: periodEnd ? periodEnd.slice(0, 10) : null,
+    periodStartAt: isoToMs(periodStart),
+    periodEndAt: isoToMs(periodEnd),
+    monthlyCredits: credits ? asNumber(credits.monthlyCredits) ?? 0 : 0,
+    monthlyCap: monthlyGrant(credits, summary),
+    purchasedCredits: credits ? asNumber(credits.purchasedCredits) ?? 0 : 0,
+    freeCredits: credits ? asNumber(credits.freeCredits) ?? 0 : 0,
+    fiveHour: limits ? parseWindow(limits.fiveHour) : null,
+    weekly: limits ? parseWindow(limits.weekly) : null,
+    currentCost: current ? asNumber(current.totalMonthlyCredits) ?? asNumber(current.totalCost) : null,
+    summary: {
+      requests: summary ? asNumber(summary.totalCount) : null,
+      cost: summary ? asNumber(summary.totalCost) : null,
+      tokensIn: summary ? asNumber(summary.totalTokensIn) : null,
+      tokensOut: summary ? asNumber(summary.totalTokensOut) : null,
+      successRate: summary ? asNumber(summary.successRate) : null
+    },
+    error
+  };
 };
+
+// service/usage.ts
+var API_BASE = "https://api.commandcode.ai";
+var REQUEST_TIMEOUT_MS = 15000;
+var DEFAULT_AUTH_FILE = ".commandcode/auth.json";
+var API_KEY_ENV_VARS = ["COMMAND_CODE_API_KEY", "COMMANDCODE_API_KEY", "CMD_API_KEY"];
+var OPENCODE_AUTH_FILE = ".local/share/opencode/auth.json";
+var OPENCODE_PROVIDER_IDS = ["commandcode", "command-code"];
+
+class UsageError extends Error {
+  kind;
+  constructor(kind, message) {
+    super(message);
+    this.name = "UsageError";
+    this.kind = kind;
+  }
+}
 var readKeyFromEnv = (env) => {
   for (const name of API_KEY_ENV_VARS) {
     const value = env[name]?.trim();
@@ -146,22 +205,6 @@ var getJson = async (doFetch, path, key) => {
     return { ok: false, auth: false };
   }
 };
-var emptyPayload = (error) => ({
-  plan: DEFAULT_PLAN_NAME,
-  status: "—",
-  periodEnd: null,
-  periodStartAt: null,
-  periodEndAt: null,
-  monthlyCredits: 0,
-  monthlyCap: null,
-  purchasedCredits: 0,
-  freeCredits: 0,
-  fiveHour: null,
-  weekly: null,
-  currentCost: null,
-  summary: { requests: null, cost: null, tokensIn: null, tokensOut: null, successRate: null },
-  error
-});
 var runUsage = async (options = {}) => {
   const env = options.env ?? process.env;
   const doFetch = options.fetchImpl ?? fetch;
@@ -184,43 +227,12 @@ var runUsage = async (options = {}) => {
   const authFailed = results.some((result) => !result.ok && result.auth);
   const failed = results.some((result) => !result.ok);
   const error = authFailed ? "Command Code authentication unavailable; run cmd login" : failed ? "Command Code usage request failed" : null;
-  let planId = "free";
-  let status = "none";
-  let periodStart = null;
-  let periodEnd = null;
-  if (subResult.ok && isRecord(subResult.body) && isRecord(subResult.body.data)) {
-    const data = subResult.body.data;
-    planId = asString(data.planId) ?? planId;
-    status = asString(data.status) ?? status;
-    periodStart = asString(data.currentPeriodStart);
-    periodEnd = asString(data.currentPeriodEnd);
-  }
-  const credits = creditsResult.ok && isRecord(creditsResult.body) && isRecord(creditsResult.body.credits) ? creditsResult.body.credits : null;
-  const limits = creditsResult.ok && isRecord(creditsResult.body) && isRecord(creditsResult.body.windowLimits) ? creditsResult.body.windowLimits : null;
-  const summary = summaryResult.ok && isRecord(summaryResult.body) ? summaryResult.body : null;
-  const current = currentResult.ok && isRecord(currentResult.body) ? currentResult.body : null;
-  return {
-    plan: planName(planId),
-    status,
-    periodEnd: periodEnd ? periodEnd.slice(0, 10) : null,
-    periodStartAt: isoToMs(periodStart),
-    periodEndAt: isoToMs(periodEnd),
-    monthlyCredits: credits ? asNumber(credits.monthlyCredits) ?? 0 : 0,
-    monthlyCap: monthlyGrant(credits, summary),
-    purchasedCredits: credits ? asNumber(credits.purchasedCredits) ?? 0 : 0,
-    freeCredits: credits ? asNumber(credits.freeCredits) ?? 0 : 0,
-    fiveHour: limits ? parseWindow(limits.fiveHour) : null,
-    weekly: limits ? parseWindow(limits.weekly) : null,
-    currentCost: current ? asNumber(current.totalMonthlyCredits) ?? asNumber(current.totalCost) : null,
-    summary: {
-      requests: summary ? asNumber(summary.totalCount) : null,
-      cost: summary ? asNumber(summary.totalCost) : null,
-      tokensIn: summary ? asNumber(summary.totalTokensIn) : null,
-      tokensOut: summary ? asNumber(summary.totalTokensOut) : null,
-      successRate: summary ? asNumber(summary.successRate) : null
-    },
-    error
-  };
+  return buildPayload({
+    subscription: subResult.ok ? subResult.body : null,
+    creditsBody: creditsResult.ok ? creditsResult.body : null,
+    summaryBody: summaryResult.ok ? summaryResult.body : null,
+    currentBody: currentResult.ok ? currentResult.body : null
+  }, error);
 };
 
 // service/main.ts

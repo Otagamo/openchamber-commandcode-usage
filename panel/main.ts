@@ -7,6 +7,7 @@ import {
   mountProgress,
   mountSpinner,
 } from '@openchamber/sdk/ui';
+import { buildPayload, CURRENT_WINDOW_HOURS } from '../shared/usage-payload.ts';
 
 type WindowUsage = {
   cap: number;
@@ -223,7 +224,50 @@ const hostError = (error: unknown): string => {
   }
 };
 
+const readJsonBody = (body: string): unknown => {
+  try {
+    return JSON.parse(body);
+  } catch {
+    return null;
+  }
+};
+
+/**
+ * Preferred path: the key lives in OpenChamber's Integrations, which adds the
+ * Authorization header to these calls. Returns null whenever that is not
+ * available (no token stored, a rejected key, no network grant), so the
+ * service below answers instead.
+ */
+const loadViaIntegration = async (): Promise<Usage | null> => {
+  const since = new Date(Date.now() - CURRENT_WINDOW_HOURS * 3_600_000).toISOString();
+  try {
+    const [sub, credits, summary, current] = await Promise.all([
+      host.request({ method: 'GET', path: 'alpha/billing/subscriptions' }),
+      host.request({ method: 'GET', path: 'alpha/billing/credits' }),
+      host.request({ method: 'GET', path: 'alpha/usage/summary' }),
+      host.request({ method: 'GET', path: 'alpha/usage/summary', query: { since } }),
+    ]);
+    if ([sub, credits, summary, current].some((one) => one.status < 200 || one.status >= 300)) return null;
+
+    const payload = buildPayload(
+      {
+        subscription: readJsonBody(sub.body),
+        creditsBody: readJsonBody(credits.body),
+        summaryBody: readJsonBody(summary.body),
+        currentBody: readJsonBody(current.body),
+      },
+      null,
+    );
+    return parseUsage(JSON.stringify(payload));
+  } catch {
+    return null;
+  }
+};
+
 const loadUsage = async (): Promise<Usage> => {
+  const viaIntegration = await loadViaIntegration();
+  if (viaIntegration) return viaIntegration;
+
   let response: { status: number; body: string };
   try {
     response = await host.serviceRequest({ method: 'GET', path: '/usage' });

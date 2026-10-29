@@ -1,23 +1,29 @@
 import { readFile } from 'node:fs/promises';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
+import {
+  buildPayload,
+  CURRENT_WINDOW_HOURS,
+  emptyPayload,
+  isRecord,
+  asString,
+  type UsagePayload,
+} from '../shared/usage-payload.ts';
 
 // Native port of `cmduse -1 --json`: same Command Code API endpoints, same
-// payload shape, no child process. The API key comes from the Command Code
-// login file (route B) because the OpenChamber host does not forward custom
-// environment variables to guest services.
+// payload shape, no child process. This path is the fallback for the panel's
+// integration call: it reads the local logins, so it needs no setup but no
+// variable of the host reaches it either (see the env allowlist in the host).
 const API_BASE = 'https://api.commandcode.ai';
 const REQUEST_TIMEOUT_MS = 15_000;
 const DEFAULT_AUTH_FILE = '.commandcode/auth.json';
-// The Current meter: rolling spend over this window, as a share of the monthly grant.
-const CURRENT_WINDOW_HOURS = 12;
 // The OpenCode Command Code plugin reads COMMAND_CODE_API_KEY and cmduse read
 // CMD_API_KEY; accept every spelling, then fall back to on-disk logins.
 const API_KEY_ENV_VARS = ['COMMAND_CODE_API_KEY', 'COMMANDCODE_API_KEY', 'CMD_API_KEY'] as const;
 const OPENCODE_AUTH_FILE = '.local/share/opencode/auth.json';
 const OPENCODE_PROVIDER_IDS = ['commandcode', 'command-code'] as const;
 
-export type UsagePayload = Record<string, unknown>;
+export type { UsagePayload };
 
 export type UsageFailureKind = 'auth' | 'api' | 'parse';
 
@@ -30,84 +36,6 @@ export class UsageError extends Error {
     this.kind = kind;
   }
 }
-
-const isRecord = (value: unknown): value is Record<string, unknown> => (
-  typeof value === 'object' && value !== null && !Array.isArray(value)
-);
-
-// Display-name rules only. Every money cap comes from the API: the monthly grant
-// is not fixed per plan (it varies with the plan tier, proration and the model
-// pool an account draws from), so assuming one number per plan misreports usage.
-const PLAN_RULES: ReadonlyArray<{ needles: readonly string[]; name: string }> = [
-  { needles: ['enterprise'], name: 'Enterprise' },
-  { needles: ['provider'], name: 'Provider' },
-  { needles: ['team'], name: 'Team Pro' },
-  { needles: ['ultra'], name: 'Ultra' },
-  { needles: ['max', '20'], name: 'Max 20x' },
-  { needles: ['max'], name: 'Max 10x' },
-  { needles: ['goat'], name: 'GOAT' },
-  { needles: ['pro'], name: 'Pro' },
-  { needles: ['go'], name: 'Go' },
-];
-
-const DEFAULT_PLAN_NAME = 'Free';
-
-const planName = (planId: string): string => {
-  const id = planId.toLowerCase();
-  for (const rule of PLAN_RULES) {
-    if (rule.needles.every((needle) => id.includes(needle))) return rule.name;
-  }
-  return DEFAULT_PLAN_NAME;
-};
-
-const asNumber = (value: unknown): number | null => (
-  typeof value === 'number' && Number.isFinite(value) ? value : null
-);
-
-const asString = (value: unknown): string | null => (typeof value === 'string' ? value : null);
-
-const isoToMs = (value: unknown): number | null => {
-  const text = asString(value);
-  if (!text) return null;
-  const parsed = Date.parse(text);
-  return Number.isFinite(parsed) ? parsed : null;
-};
-
-type ApiWindow = { used: number; cap: number; exceeded: boolean; resetAt: number | null };
-
-/**
- * Size of the current monthly grant in USD.
- *
- * `credits.monthlyCredits` is what is *left*, not the grant, so the total has to
- * come from the response itself: `monthlyCreditsGranted` when the API reports it,
- * otherwise the period's monthly-pool spend plus the remaining balance. Returns
- * null when the two halves are not both present, so the panel can say
- * "unavailable" instead of inventing a denominator.
- */
-const monthlyGrant = (
-  credits: Record<string, unknown> | null,
-  summary: Record<string, unknown> | null,
-): number | null => {
-  const granted = credits ? asNumber(credits.monthlyCreditsGranted) : null;
-  if (granted !== null && granted > 0) return granted;
-
-  const remaining = credits ? asNumber(credits.monthlyCredits) : null;
-  // totalMonthlyCredits excludes top-ups; totalCost is the fallback when the
-  // response predates the split, and may include spend from purchased credits.
-  const spent = summary
-    ? asNumber(summary.totalMonthlyCredits) ?? asNumber(summary.totalCost)
-    : null;
-  if (remaining === null || spent === null) return null;
-  return remaining + spent;
-};
-
-const parseWindow = (value: unknown): ApiWindow | null => {
-  if (!isRecord(value)) return null;
-  const used = asNumber(value.used);
-  const cap = asNumber(value.cap);
-  if (used === null || cap === null) return null;
-  return { used, cap, exceeded: value.exceeded === true, resetAt: asNumber(value.resetAt) };
-};
 
 // Env overrides only work when the value reaches the service process; the
 // OpenChamber host does not forward custom vars, so on-disk logins matter most.
@@ -201,23 +129,6 @@ const getJson = async (doFetch: FetchLike, path: string, key: string): Promise<F
   }
 };
 
-const emptyPayload = (error: string | null): UsagePayload => ({
-  plan: DEFAULT_PLAN_NAME,
-  status: '—',
-  periodEnd: null,
-  periodStartAt: null,
-  periodEndAt: null,
-  monthlyCredits: 0,
-  monthlyCap: null,
-  purchasedCredits: 0,
-  freeCredits: 0,
-  fiveHour: null,
-  weekly: null,
-  currentCost: null,
-  summary: { requests: null, cost: null, tokensIn: null, tokensOut: null, successRate: null },
-  error,
-});
-
 export type RunUsageOptions = {
   env?: NodeJS.ProcessEnv;
   fetchImpl?: FetchLike;
@@ -265,48 +176,14 @@ export const runUsage = async (options: RunUsageOptions = {}): Promise<UsagePayl
       ? 'Command Code usage request failed'
       : null;
 
-  let planId = 'free';
-  let status = 'none';
-  let periodStart: string | null = null;
-  let periodEnd: string | null = null;
-  if (subResult.ok && isRecord(subResult.body) && isRecord(subResult.body.data)) {
-    const data = subResult.body.data;
-    planId = asString(data.planId) ?? planId;
-    status = asString(data.status) ?? status;
-    periodStart = asString(data.currentPeriodStart);
-    periodEnd = asString(data.currentPeriodEnd);
-  }
-
-  const credits = creditsResult.ok && isRecord(creditsResult.body) && isRecord(creditsResult.body.credits)
-    ? creditsResult.body.credits
-    : null;
-  const limits = creditsResult.ok && isRecord(creditsResult.body) && isRecord(creditsResult.body.windowLimits)
-    ? creditsResult.body.windowLimits
-    : null;
-  const summary = summaryResult.ok && isRecord(summaryResult.body) ? summaryResult.body : null;
-  // Soft: a failure here costs the Current meter, not the whole panel.
-  const current = currentResult.ok && isRecord(currentResult.body) ? currentResult.body : null;
-
-  return {
-    plan: planName(planId),
-    status,
-    periodEnd: periodEnd ? periodEnd.slice(0, 10) : null,
-    periodStartAt: isoToMs(periodStart),
-    periodEndAt: isoToMs(periodEnd),
-    monthlyCredits: credits ? asNumber(credits.monthlyCredits) ?? 0 : 0,
-    monthlyCap: monthlyGrant(credits, summary),
-    purchasedCredits: credits ? asNumber(credits.purchasedCredits) ?? 0 : 0,
-    freeCredits: credits ? asNumber(credits.freeCredits) ?? 0 : 0,
-    fiveHour: limits ? parseWindow(limits.fiveHour) : null,
-    weekly: limits ? parseWindow(limits.weekly) : null,
-    currentCost: current ? asNumber(current.totalMonthlyCredits) ?? asNumber(current.totalCost) : null,
-    summary: {
-      requests: summary ? asNumber(summary.totalCount) : null,
-      cost: summary ? asNumber(summary.totalCost) : null,
-      tokensIn: summary ? asNumber(summary.totalTokensIn) : null,
-      tokensOut: summary ? asNumber(summary.totalTokensOut) : null,
-      successRate: summary ? asNumber(summary.successRate) : null,
+  return buildPayload(
+    {
+      subscription: subResult.ok ? subResult.body : null,
+      creditsBody: creditsResult.ok ? creditsResult.body : null,
+      summaryBody: summaryResult.ok ? summaryResult.body : null,
+      // Soft: a failure here costs the Current meter, not the whole panel.
+      currentBody: currentResult.ok ? currentResult.body : null,
     },
     error,
-  };
+  );
 };

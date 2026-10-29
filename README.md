@@ -41,6 +41,21 @@ cat ~/.commandcode/auth.json
 If you sign in through the OpenCode Command Code plugin instead, the extension
 reuses that credential automatically; no separate login file is needed.
 
+### API key in Integrations (preferred)
+
+The panel prefers a key stored in OpenChamber:
+
+1. **Settings → Integrations → Command Code**.
+2. Paste the API key and save.
+
+OpenChamber then adds the `Authorization` header itself on every call to
+`api.commandcode.ai`, so no key is read from disk. Without a stored key, or
+when the API rejects it, the panel falls back to the login file above.
+
+Environment variables cannot be used: the host starts an extension service with
+a filtered environment (`PATH`, `HOME`, locale, temp dirs), so
+`COMMAND_CODE_API_KEY` and friends never reach the extension.
+
 ## Installation
 
 The repository includes the generated files required by OpenChamber. Git URL
@@ -53,7 +68,7 @@ so `panel/main.js` and `service/main.js` are committed.
 2. Go to **Settings → Extensions**.
 3. Paste `https://github.com/dai1012/openchamber-commandcode-usage`.
 4. Click **Add**.
-5. Approve the local service permission.
+5. Approve the network and local service permissions.
 
 ## How it works
 
