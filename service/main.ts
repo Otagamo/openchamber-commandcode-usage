@@ -40,7 +40,9 @@ const server = http.createServer((req, res) => {
   }
 
   if (req.method === 'GET' && url.pathname === '/usage') {
-    void runUsage().then(
+    const hours = url.searchParams.get('hours');
+    const windowHours = hours === null || hours.trim() === '' ? undefined : Number(hours);
+    void runUsage({ windowHours }).then(
       (payload) => json(res, 200, payload),
       (error) => {
         const failure = safeUsageFailure(error);

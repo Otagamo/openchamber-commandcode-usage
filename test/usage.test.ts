@@ -3,7 +3,11 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
 import { runUsage, UsageError } from '../service/usage.ts';
-import { API_PATHS } from '../shared/usage-payload.ts';
+import {
+  API_PATHS,
+  CURRENT_WINDOW_HOURS,
+  normalizeWindowHours,
+} from '../shared/usage-payload.ts';
 
 const response = (status: number, body: unknown) => ({
   status,
@@ -253,6 +257,38 @@ describe('current window', () => {
     expect(payload.currentCost).toBe(4.15);
     // The grant keeps using the billing-period spend, not the rolling window.
     expect(payload.monthlyCap).toBe(60);
+  });
+
+  test('follows the requested window size', async () => {
+    const urls: string[] = [];
+    await runUsage({
+      env: { CMD_API_KEY: 'test-key' },
+      windowHours: 3,
+      fetchImpl: fetchStub((url) => {
+        urls.push(url);
+        if (url.endsWith('/alpha/billing/subscriptions')) {
+          return response(200, { data: { status: 'active', planId: 'individual-goat' } });
+        }
+        if (url.endsWith('/alpha/billing/credits')) return response(200, { credits: {} });
+        return response(200, { totalMonthlyCredits: 1 });
+      }),
+      authFile: MISSING_LOGIN,
+      opencodeAuthFile: MISSING_OPENCODE,
+    });
+
+    const since = urls.find((url) => url.includes('since=')) as string;
+    const at = new Date(new URL(since).searchParams.get('since') as string).getTime();
+    const hours = (Date.now() - at) / 3_600_000;
+    expect(hours).toBeGreaterThan(2.9);
+    expect(hours).toBeLessThan(3.1);
+  });
+
+  test('clamps the window to 1–24 hours and defaults when unset', () => {
+    expect(normalizeWindowHours(0)).toBe(1);
+    expect(normalizeWindowHours(48)).toBe(24);
+    expect(normalizeWindowHours(7.7)).toBe(8);
+    expect(normalizeWindowHours('abc')).toBe(CURRENT_WINDOW_HOURS);
+    expect(normalizeWindowHours(undefined)).toBe(CURRENT_WINDOW_HOURS);
   });
 
   test('leaves the window empty when that request fails', async () => {

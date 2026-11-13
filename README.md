@@ -13,6 +13,7 @@ inside OpenChamber.
 
 - Plan and account status
 - Monthly usage, total allowance, percentage, remaining allowance, and period end
+- A Current meter whose rolling window is selectable from 1 to 24 hours (remembered between opens)
 - 5-hour and weekly usage windows with percentages and reset times
 - Billing-period requests, cost, input/output tokens, and success rate
 - Manual refresh, one refresh when the panel opens, and refreshes every five minutes while it remains open

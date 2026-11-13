@@ -18,6 +18,20 @@ export const API_PATHS = {
 /** The Current meter: rolling spend over this window, as a share of the monthly grant. */
 export const CURRENT_WINDOW_HOURS = 12;
 
+/** The summary endpoint takes any `since` timestamp, so the window is purely a choice. */
+export const MIN_CURRENT_WINDOW_HOURS = 1;
+export const MAX_CURRENT_WINDOW_HOURS = 24;
+
+export const normalizeWindowHours = (value: unknown): number => {
+  const hours = typeof value === 'number' ? value : Number(value);
+  if (!Number.isFinite(hours)) return CURRENT_WINDOW_HOURS;
+  return Math.min(MAX_CURRENT_WINDOW_HOURS, Math.max(MIN_CURRENT_WINDOW_HOURS, Math.round(hours)));
+};
+
+export const windowSince = (hours: number, now = Date.now()): string => (
+  new Date(now - normalizeWindowHours(hours) * 3_600_000).toISOString()
+);
+
 export const isRecord = (value: unknown): value is Record<string, unknown> => (
   typeof value === 'object' && value !== null && !Array.isArray(value)
 );

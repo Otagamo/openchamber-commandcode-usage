@@ -13,6 +13,15 @@ var API_PATHS = {
   summary: "/alpha/usage/summary"
 };
 var CURRENT_WINDOW_HOURS = 12;
+var MIN_CURRENT_WINDOW_HOURS = 1;
+var MAX_CURRENT_WINDOW_HOURS = 24;
+var normalizeWindowHours = (value) => {
+  const hours = typeof value === "number" ? value : Number(value);
+  if (!Number.isFinite(hours))
+    return CURRENT_WINDOW_HOURS;
+  return Math.min(MAX_CURRENT_WINDOW_HOURS, Math.max(MIN_CURRENT_WINDOW_HOURS, Math.round(hours)));
+};
+var windowSince = (hours, now = Date.now()) => new Date(now - normalizeWindowHours(hours) * 3600000).toISOString();
 var isRecord = (value) => typeof value === "object" && value !== null && !Array.isArray(value);
 var PLAN_RULES = [
   { needles: ["enterprise"], name: "Enterprise" },
@@ -221,7 +230,7 @@ var runUsage = async (options = {}) => {
   } catch (error2) {
     return emptyPayload(error2 instanceof UsageError ? error2.message : "Command Code authentication unavailable");
   }
-  const currentSince = new Date(Date.now() - CURRENT_WINDOW_HOURS * 3600000).toISOString();
+  const currentSince = windowSince(options.windowHours ?? CURRENT_WINDOW_HOURS);
   const [subResult, creditsResult, summaryResult, currentResult] = await Promise.all([
     getJson(doFetch, API_PATHS.subscriptions, key),
     getJson(doFetch, API_PATHS.credits, key),
@@ -275,7 +284,9 @@ var server = http.createServer((req, res) => {
     return;
   }
   if (req.method === "GET" && url.pathname === "/usage") {
-    runUsage().then((payload) => json(res, 200, payload), (error) => {
+    const hours = url.searchParams.get("hours");
+    const windowHours = hours === null || hours.trim() === "" ? undefined : Number(hours);
+    runUsage({ windowHours }).then((payload) => json(res, 200, payload), (error) => {
       const failure = safeUsageFailure(error);
       json(res, failure.status, failure.body);
     });

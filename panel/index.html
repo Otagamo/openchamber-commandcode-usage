@@ -173,10 +173,30 @@
 
       .usage-footer {
         padding-top: 2px;
+        flex-wrap: wrap;
       }
 
       .usage-actions {
         flex: 0 0 auto;
+        display: flex;
+        align-items: center;
+        gap: 6px;
+      }
+
+      .usage-window {
+        flex: 0 0 auto;
+        width: 6.5rem;
+      }
+
+      .usage-window .oc-sdk-select {
+        gap: 0;
+      }
+
+      /* The SDK control is 32px tall with 0.8125rem text; match Refresh. */
+      .usage-window .oc-sdk-trigger {
+        gap: 4px;
+        padding: 0 6px 0 8px;
+        font-size: 0.75rem;
       }
 
       .usage-message:empty {

@@ -5,9 +5,21 @@ import {
   mountBanner,
   mountButton,
   mountProgress,
+  mountSelect,
   mountSpinner,
 } from '@openchamber/sdk/ui';
-import { API_PATHS, buildPayload, CURRENT_WINDOW_HOURS } from '../shared/usage-payload.ts';
+import {
+  API_PATHS,
+  buildPayload,
+  CURRENT_WINDOW_HOURS,
+  MAX_CURRENT_WINDOW_HOURS,
+  MIN_CURRENT_WINDOW_HOURS,
+  normalizeWindowHours,
+  windowSince,
+} from '../shared/usage-payload.ts';
+
+/** Storage key for the Current meter's window, in hours. */
+const WINDOW_STORAGE_KEY = 'currentWindowHours';
 
 type WindowUsage = {
   cap: number;
@@ -234,8 +246,8 @@ const INTEGRATION_KEY_REJECTED = 'Integrations rejected the Command Code API key
  * instead; `rejected` remembers a 401/403 so the fallback error does not hide
  * the real cause.
  */
-const loadViaIntegration = async (): Promise<{ usage: Usage | null; rejected: boolean }> => {
-  const since = new Date(Date.now() - CURRENT_WINDOW_HOURS * 3_600_000).toISOString();
+const loadViaIntegration = async (hours: number): Promise<{ usage: Usage | null; rejected: boolean }> => {
+  const since = windowSince(hours);
   try {
     const [sub, credits, summary, current] = await Promise.all([
       host.request({ method: 'GET', path: API_PATHS.subscriptions }),
@@ -262,13 +274,17 @@ const loadViaIntegration = async (): Promise<{ usage: Usage | null; rejected: bo
   }
 };
 
-const loadUsage = async (): Promise<Usage> => {
-  const integration = await loadViaIntegration();
+const loadUsage = async (hours: number): Promise<Usage> => {
+  const integration = await loadViaIntegration(hours);
   if (integration.usage) return integration.usage;
 
   let response: { status: number; body: string };
   try {
-    response = await host.serviceRequest({ method: 'GET', path: '/usage' });
+    response = await host.serviceRequest({
+      method: 'GET',
+      path: '/usage',
+      query: { hours: String(hours) },
+    });
   } catch (error) {
     throw new UsageDataError('invalid', integration.rejected ? INTEGRATION_KEY_REJECTED : hostError(error));
   }
@@ -318,7 +334,11 @@ const addUnavailableMeter = (parent: HTMLElement, title: string): void => {
   parent.append(section);
 };
 
-const createApp = (mount: HTMLElement): { refresh: () => Promise<void> } => {
+const meterTitle = (hours: number): string => (
+  hours === 1 ? 'Current Usage (1 hour)' : `Current Usage (${hours} hours)`
+);
+
+const createApp = (mount: HTMLElement): { refresh: () => Promise<void>; start: () => Promise<void> } => {
   mount.replaceChildren();
   const shell = element('div', 'usage-app');
   const header = element('header', 'usage-header');
@@ -333,12 +353,15 @@ const createApp = (mount: HTMLElement): { refresh: () => Promise<void> } => {
   const footer = element('footer', 'usage-footer');
   const updated = element('span', undefined, 'Not loaded');
   const actions = element('div', 'usage-actions');
-  const refreshButton = mountButton(actions, {
+  const windowSlot = element('div', 'usage-window');
+  const refreshSlot = element('div', 'usage-refresh');
+  const refreshButton = mountButton(refreshSlot, {
     label: 'Refresh',
     size: 'sm',
     variant: 'secondary',
     onClick: () => { void refresh(); },
   });
+  actions.append(windowSlot, refreshSlot);
   footer.append(updated, actions);
   shell.append(header, messageSlot, content, footer);
   mount.append(shell);
@@ -347,6 +370,37 @@ const createApp = (mount: HTMLElement): { refresh: () => Promise<void> } => {
   let message: MountHandle | null = null;
   let contentHandles: MountHandle[] = [];
   let inFlight = false;
+  let windowHours = CURRENT_WINDOW_HOURS;
+
+  const windowSelect = mountSelect(windowSlot, {
+    value: String(windowHours),
+    options: Array.from({ length: MAX_CURRENT_WINDOW_HOURS - MIN_CURRENT_WINDOW_HOURS + 1 }, (_, index) => {
+      const hours = MIN_CURRENT_WINDOW_HOURS + index;
+      return { id: String(hours), label: hours === 1 ? '1 hour' : `${hours} hours` };
+    }),
+    onChange: (id) => {
+      if (setWindowHours(id)) void refresh();
+    },
+  });
+
+  const setWindowHours = (value: unknown): boolean => {
+    const hours = normalizeWindowHours(value);
+    if (hours === windowHours) return false;
+    windowHours = hours;
+    windowSelect.update({ value: String(hours) });
+    void host.storage.set(WINDOW_STORAGE_KEY, hours).catch(() => undefined);
+    return true;
+  };
+
+  /** The window is a preference, not data: a failed read keeps the default. */
+  const restoreWindow = async (): Promise<void> => {
+    try {
+      const stored = await host.storage.get(WINDOW_STORAGE_KEY);
+      if (typeof stored === 'number') setWindowHours(stored);
+    } catch {
+      // keep the default
+    }
+  };
 
   const clearMessage = (): void => {
     message?.dispose();
@@ -370,12 +424,13 @@ const createApp = (mount: HTMLElement): { refresh: () => Promise<void> } => {
     contentHandles.push(mountSpinner(content, { label: 'Loading usage' }));
   };
 
-  const render = (usage: Usage): void => {
+  const render = (usage: Usage, hours: number): void => {
     clearContent();
     // Share of the monthly grant spent in the last few hours, not a cap of its own.
+    const title = meterTitle(hours);
     if (usage.currentCost !== null && usage.monthlyCap !== null) {
-      contentHandles.push(addMeter(content, 'Current Usage (12 hours)', usage.currentCost, usage.monthlyCap, undefined, 'usage-current'));
-    } else addUnavailableMeter(content, 'Current Usage (12 hours)');
+      contentHandles.push(addMeter(content, title, usage.currentCost, usage.monthlyCap, undefined, 'usage-current'));
+    } else addUnavailableMeter(content, title);
 
     if (usage.monthlyCap === null) addUnavailableMeter(content, 'Monthly');
     else {
@@ -407,11 +462,12 @@ const createApp = (mount: HTMLElement): { refresh: () => Promise<void> } => {
     refreshButton.update({ loading: true });
     clearMessage();
     if (!current) showLoading();
+    const hours = windowHours;
     try {
-      const usage = await loadUsage();
+      const usage = await loadUsage(hours);
       current = usage;
       badge.update({ label: `${usage.plan} · ${usage.status}`, tone: statusTone(usage.status) });
-      render(usage);
+      render(usage, hours);
       updated.textContent = `Updated ${new Date().toLocaleTimeString()}`;
     } catch (error) {
       const body = error instanceof UsageDataError ? error.message : 'Unable to load Command Code usage. Try Refresh.';
@@ -420,10 +476,18 @@ const createApp = (mount: HTMLElement): { refresh: () => Promise<void> } => {
     } finally {
       refreshButton.update({ loading: false });
       inFlight = false;
+      // The window changed mid-flight: the data on screen is for the old one.
+      if (windowHours !== hours) void refresh();
     }
   };
 
-  return { refresh };
+  return {
+    refresh,
+    start: async (): Promise<void> => {
+      await restoreWindow();
+      await refresh();
+    },
+  };
 };
 
 let started = false;
@@ -432,6 +496,6 @@ host.onReady((context) => {
   if (started) return;
   started = true;
   const app = createApp(root);
-  void app.refresh();
+  void app.start();
   window.setInterval(() => { void app.refresh(); }, 5 * 60 * 1000);
 });

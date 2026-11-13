@@ -6,6 +6,7 @@ import {
   buildPayload,
   CURRENT_WINDOW_HOURS,
   emptyPayload,
+  windowSince,
   isRecord,
   asString,
   type UsagePayload,
@@ -137,6 +138,8 @@ export type RunUsageOptions = {
   authFile?: string;
   /** Absolute path to OpenCode's provider auth store; defaults to the XDG data dir. */
   opencodeAuthFile?: string;
+  /** Rolling-window size for the Current meter, clamped to 1-24 hours. */
+  windowHours?: number;
 };
 
 /**
@@ -158,7 +161,7 @@ export const runUsage = async (options: RunUsageOptions = {}): Promise<UsagePayl
     return emptyPayload(error instanceof UsageError ? error.message : 'Command Code authentication unavailable');
   }
 
-  const currentSince = new Date(Date.now() - CURRENT_WINDOW_HOURS * 3_600_000).toISOString();
+  const currentSince = windowSince(options.windowHours ?? CURRENT_WINDOW_HOURS);
   const [subResult, creditsResult, summaryResult, currentResult] = await Promise.all([
     getJson(doFetch, API_PATHS.subscriptions, key),
     getJson(doFetch, API_PATHS.credits, key),
