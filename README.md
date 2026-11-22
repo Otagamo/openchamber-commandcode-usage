@@ -1,104 +1,87 @@
-English | [简体中文](README.zh-CN.md) | [日本語](README.ja.md)
-
 # OpenChamber Command Code Usage
 
-A lightweight OpenChamber extension that displays Command Code usage directly
-inside OpenChamber.
+See how much of your Command Code allowance is left, without leaving OpenChamber.
 
-## Preview
+![The Command Code Usage panel](assets/preview.png)
 
-![Command Code Usage preview](assets/preview.png)
+## What you get
 
-## Features
+- **The plan and the account status**, on the badge (`GOAT · active`).
+- **One meter per allowance** — Monthly, 5-hour and Weekly — each with the share
+  used and, where it applies, a countdown to the reset.
+- **A Current meter** for the last few hours, with the window selectable from 1
+  to 24 hours; the choice is remembered between opens.
+- **This billing period at a glance**: requests, cost, tokens in and out, and
+  the success rate.
+- **A compact line in OpenChamber's sidebar** with the same meters, so you can
+  see where the allowance stands while you work.
 
-- Plan and account status
-- Monthly usage, total allowance, percentage, remaining allowance, and period end
-- A Current meter whose rolling window is selectable from 1 to 24 hours (remembered between opens)
-- 5-hour and weekly usage windows with percentages and reset times
-- Billing-period requests, cost, input/output tokens, and success rate
-- Manual refresh, one refresh when the panel opens, and refreshes every five minutes while it remains open
-- A **Work Status section** in the chat's panel with the Current, Monthly, 5-hour and weekly meters in four compact lines, refreshed every minute while it is open
+It reads when the panel opens, again every five minutes while it stays open, and
+whenever you press **Refresh**.
 
 ## Requirements
 
-- OpenChamber with Extension support (`>=2.2.0`)
-- A Command Code API key, or a Command Code sign-in on the same machine
+- OpenChamber **2.2.0 or newer**.
+- A Command Code API key — or a Command Code sign-in already on this machine.
 
-### Where the key comes from
+## Install
 
-The extension looks for one, in this order:
+1. In OpenChamber, open **Settings → Extensions**.
+2. Paste this repository's URL and press **Add**.
+3. Approve the network and local service permissions.
+4. Open the **Command Code Usage** panel from the rail on the right.
 
-1. **Settings → Integrations → Command Code** (preferred). OpenChamber adds the
-   `Authorization` header itself, so the key is never read from disk.
-2. `~/.commandcode/auth.json` (`{"apiKey": "…"}`), written when you sign in to
-   Command Code on this machine.
-3. OpenCode's provider store, when you signed in through its Command Code
+## Where the key comes from
+
+The extension looks for the key itself, in this order:
+
+1. **Settings → Integrations → Command Code** (preferred). You paste the key
+   there once, and OpenChamber adds the `Authorization` header — the extension
+   never reads the key from disk.
+2. `~/.commandcode/auth.json`, written when you sign in to Command Code on this
+   machine.
+3. OpenCode's own provider store, when you signed in through its Command Code
    plugin.
 
-The Integrations card is only offered once the extension is approved with the
-`network` capability. Without a stored key, or when the API rejects it, the
-panel falls back to the files above.
-
-Environment variables cannot be used: the host starts an extension service with
-a filtered environment (`PATH`, `HOME`, locale, temp dirs), so
-`COMMAND_CODE_API_KEY` and friends never reach the extension.
-
-## Installation
-
-The repository includes the generated files required by OpenChamber. Git URL
-installation does not run `npm install` or build TypeScript for the extension,
-so `panel/main.js` and `service/main.js` are committed.
-
-## Install in OpenChamber
-
-1. Open OpenChamber.
-2. Go to **Settings → Extensions**.
-3. Paste `https://github.com/dai1012/openchamber-commandcode-usage`.
-4. Click **Add**.
-5. Approve the network and local service permissions.
+Without a stored key, or when the API rejects it, the panel says so and tells you
+which of these to fix. Environment variables are not an option: OpenChamber
+starts the extension's service with a filtered environment, so the key never
+reaches it that way.
 
 ## How it works
 
 ```text
-OpenChamber panel
-    ↓
-extension local service
-    ↓
-Command Code API (api.commandcode.ai)
+panel ──▶ the extension's local service (127.0.0.1) ──▶ api.commandcode.ai
 ```
 
-The panel calls the extension's local service through the OpenChamber host.
-The service reads the local Command Code login, calls the billing and usage API
-directly, and returns the parsed usage to the panel.
+The panel first tries the request through OpenChamber's own Integration; when
+that is not available it asks its local service, which reads the sign-in above
+and calls the billing and usage API. Only reads happen, each with a 15-second
+timeout.
 
-## Privacy / Security
+## Privacy
 
-- The extension authenticates with your Command Code credential, read in this order: the `COMMAND_CODE_API_KEY` / `COMMANDCODE_API_KEY` / `CMD_API_KEY` environment variables, then `~/.commandcode/auth.json`, then OpenCode's provider store (`~/.local/share/opencode/auth.json`).
-- The API key is read at request time and never stored, logged, or sent anywhere except the Command Code API.
-- The local service listens only on localhost (`127.0.0.1`).
-- The extension does not upload usage data to third-party servers.
-- API error bodies are not returned to the panel; only a short, fixed message is.
+- The key is read when a request needs it, and is never stored, logged, or sent
+  anywhere except the Command Code API.
+- The local service listens on `127.0.0.1` only, and refuses requests that lack
+  the token OpenChamber gives it.
+- API error bodies never reach the panel; only a short, fixed message does.
+- No usage data goes to any third party.
 
-## Platform compatibility
+## Verified
 
-Verified:
+- Windows, OpenChamber 2.8.0, Command Code `goat` plan
 
-- macOS Apple Silicon
-- OpenChamber 1.24.x
-
-Other platforms may work when the Command Code login is present, but they are
-not claimed as verified here.
+Other platforms work when a Command Code sign-in is present, but are not claimed
+as verified here.
 
 ## Development
 
-The repository includes TypeScript sources, tests, and the generated files
-required by OpenChamber:
+Saved TypeScript is bundled into the committed `panel/main.js` and
+`service/main.js` — installing from a Git URL does not build.
 
 ```sh
 npm install
 npm test
 npm run build
 ```
-
-`panel/main.js` is a browser IIFE. `service/main.js` is the Node service
-entrypoint required by the OpenChamber local-service contract.

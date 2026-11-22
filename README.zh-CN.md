@@ -16,6 +16,7 @@
 - 显示 5 小时和每周使用窗口、百分比及重置时间
 - 显示当前计费周期的请求数、费用、输入/输出 token 数和成功率
 - 支持手动刷新；面板打开时自动刷新一次，保持打开时每五分钟刷新一次
+- 聊天面板中的 **Work Status** 区域用四行紧凑显示同样的 Current、Monthly、5 小时和每周计量条，打开时每分钟刷新
 
 ## 使用要求
 
@@ -46,7 +47,7 @@ OpenChamber 不会替扩展执行 `npm install` 或构建 TypeScript，因此仓
 2. 进入 **Settings → Extensions**。
 3. 粘贴 `https://github.com/dai1012/openchamber-commandcode-usage`。
 4. 点击 **Add**。
-5. 批准 local service 权限。
+5. 批准 network 与 local service 权限。
 
 ## 工作原理
 
@@ -73,8 +74,8 @@ Command Code API (api.commandcode.ai)
 
 已验证：
 
-- macOS Apple Silicon
-- OpenChamber 1.24.x
+- Windows
+- OpenChamber 2.8.0，Command Code `goat` 套餐
 
 其他平台在存在 Command Code 登录信息时，理论上可能可用；但目前不宣称已验证。
 

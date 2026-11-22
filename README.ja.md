@@ -16,6 +16,8 @@ OpenChamber の中で Command Code の使用量を直接確認できる、軽量
 - 5 時間枠と週間枠の使用量、割合、リセット時刻を表示
 - 現在の請求期間のリクエスト数、料金、入出力 token 数、成功率を表示
 - 手動更新に対応。パネルを開いたときに 1 回更新し、開いている間は 5 分ごとに更新
+- チャットパネルの **Work Status** セクションに、Current・Monthly・5 時間枠・週間枠の
+  同じメーターを 4 行で表示し、開いている間は 1 分ごとに更新
 
 ## 必要条件
 
@@ -48,7 +50,7 @@ Git URL からインストールする場合、OpenChamber は拡張機能のた
 2. **Settings → Extensions** に移動します。
 3. `https://github.com/dai1012/openchamber-commandcode-usage` を貼り付けます。
 4. **Add** をクリックします。
-5. local service の権限を承認します。
+5. network と local service の権限を承認します。
 
 ## 仕組み
 
@@ -76,8 +78,8 @@ Command Code API (api.commandcode.ai)
 
 検証済み：
 
-- macOS Apple Silicon
-- OpenChamber 1.24.x
+- Windows
+- OpenChamber 2.8.0、Command Code `goat` プラン
 
 その他のプラットフォームは、Command Code のログインがあれば動作する可能性がありますが、
 検証済みとはしていません。
