@@ -17,10 +17,11 @@ inside OpenChamber.
 - 5-hour and weekly usage windows with percentages and reset times
 - Billing-period requests, cost, input/output tokens, and success rate
 - Manual refresh, one refresh when the panel opens, and refreshes every five minutes while it remains open
+- A **Work Status section** in the chat's panel with the Current, Monthly, 5-hour and weekly meters in four compact lines, refreshed every minute while it is open
 
 ## Requirements
 
-- OpenChamber with Extension support
+- OpenChamber with Extension support (`>=2.2.0`)
 - A Command Code API key, or a Command Code sign-in on the same machine
 
 ### Where the key comes from

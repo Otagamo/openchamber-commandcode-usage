@@ -1,5 +1,6 @@
 import http from 'node:http';
 import { runUsage, UsageError } from './usage.ts';
+import { buildStatusView } from '../shared/status-view.ts';
 
 const port = Number(process.env.OPENCHAMBER_SERVICE_PORT);
 const token = process.env.OPENCHAMBER_SERVICE_TOKEN ?? '';
@@ -36,6 +37,21 @@ const server = http.createServer((req, res) => {
   const url = new URL(req.url ?? '/', 'http://127.0.0.1');
   if (req.method === 'GET' && url.pathname === '/health') {
     json(res, 200, { ok: true });
+    return;
+  }
+
+  if (req.method === 'GET' && url.pathname === '/status') {
+    // The Work Status section polls here; the host draws the rows, so a failure
+    // is one note rather than an HTTP error it cannot render.
+    const hours = Number(url.searchParams.get('hours') ?? '');
+    const windowHours = Number.isFinite(hours) && hours > 0 ? hours : undefined;
+    void runUsage({ windowHours }).then(
+      (payload) => json(res, 200, buildStatusView(payload, windowHours ?? 12)),
+      (error) => json(res, 200, buildStatusView(
+        { error: error instanceof UsageError ? error.message : 'Command Code usage failed' },
+        windowHours ?? 12,
+      )),
+    );
     return;
   }
 

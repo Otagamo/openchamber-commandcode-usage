@@ -20,7 +20,7 @@
   "openchamber": {
     "apiVersion": 1,
     "engines": {
-      "openchamber": ">=1.24.0"
+      "openchamber": ">=2.2.0"
     },
     "contributes": {
       "integration": {
@@ -40,10 +40,18 @@
       "service": {
         "entry": "service/main.js",
         "runtime": "host"
+      },
+      "statusSection": {
+        "source": {
+          "path": "/status",
+          "interval": 60000
+        },
+        "title": "Command Code usage",
+        "height": 132
       }
     }
   },
   "dependencies": {
-    "@openchamber/sdk": "1.24.2"
+    "@openchamber/sdk": "^2.8.0"
   }
 }

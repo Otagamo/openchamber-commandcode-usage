@@ -249,6 +249,90 @@ var runUsage = async (options = {}) => {
   }, error);
 };
 
+// shared/status-view.ts
+var toneOf = (usedPct) => {
+  if (usedPct >= 100)
+    return "error";
+  if (usedPct >= 80)
+    return "warning";
+  return "success";
+};
+var percent = (used, cap) => {
+  if (!Number.isFinite(used) || !Number.isFinite(cap) || cap <= 0)
+    return 0;
+  return Math.min(100, Math.max(0, Math.round(used / cap * 100)));
+};
+var money = (value) => `$${Math.abs(value) >= 100 ? value.toFixed(0) : value.toFixed(2)}`;
+var resetText = (resetAt, now) => {
+  if (resetAt === null || !Number.isFinite(resetAt))
+    return "Reset time unknown";
+  const left = resetAt - now;
+  const at = new Date(resetAt).toLocaleString();
+  if (left <= 0)
+    return `Resets due · ${at}`;
+  const minutes = Math.floor(left / 60000);
+  const days = Math.floor(minutes / 1440);
+  const hours = Math.floor(minutes % 1440 / 60);
+  const rest = minutes % 60;
+  const span = days > 0 ? `${days}d ${hours}h` : hours > 0 ? `${hours}h ${rest}m` : `${rest}m`;
+  return `Resets in ${span} · ${at}`;
+};
+var meterRow = (id, label, used, cap, tooltip) => {
+  const usedPct = percent(used, cap);
+  return {
+    kind: "line",
+    id,
+    label,
+    content: { kind: "bar", value: usedPct, tone: toneOf(usedPct) },
+    value: `${usedPct}%`,
+    valueTone: toneOf(usedPct),
+    tooltip
+  };
+};
+var buildStatusView = (payload, windowHours, now = Date.now()) => {
+  const error = typeof payload.error === "string" ? payload.error : null;
+  if (error !== null)
+    return { rows: [{ kind: "note", id: "error", text: error, tone: "warning" }] };
+  const rows = [];
+  const cap = asNumber(payload.monthlyCap);
+  const currentCost = asNumber(payload.currentCost);
+  if (cap !== null && currentCost !== null) {
+    rows.push(meterRow("current", windowHours === 1 ? "Current usage (1 hour)" : `Current usage (${windowHours} hours)`, currentCost, cap, `${money(currentCost)} of the ${money(cap)} monthly grant`));
+  } else {
+    rows.push({ kind: "line", id: "current", label: `Current usage (${windowHours} hours)`, value: "—" });
+  }
+  const remaining = asNumber(payload.monthlyCredits);
+  if (cap !== null) {
+    const used = Math.max(0, cap - (remaining ?? 0));
+    rows.push(meterRow("monthly", "Monthly", used, cap, `${money(used)} of ${money(cap)} used`));
+  } else {
+    rows.push({ kind: "line", id: "monthly", label: "Monthly", value: "—", tooltip: "The API reported no grant" });
+  }
+  const window = (id, rowId, label) => {
+    const value = payload[id];
+    if (!isRecord(value)) {
+      rows.push({ kind: "line", id: rowId, label, value: "—" });
+      return;
+    }
+    const used = asNumber(value.used) ?? 0;
+    const limit = asNumber(value.cap) ?? 0;
+    const resetAt = asNumber(value.resetAt);
+    rows.push({
+      ...meterRow(rowId, label, used, limit, resetText(resetAt, now))
+    });
+  };
+  window("fiveHour", "five-hour", "5-hour");
+  window("weekly", "weekly", "Weekly");
+  const periodEnd = typeof payload.periodEnd === "string" ? payload.periodEnd : null;
+  if (periodEnd !== null) {
+    rows.push({ kind: "note", id: "period", text: `Period ends ${periodEnd}`, tone: "muted" });
+  }
+  if (rows.length === 0) {
+    rows.push({ kind: "note", id: "empty", text: "No usage was reported.", tone: "muted" });
+  }
+  return { rows };
+};
+
 // service/main.ts
 var port = Number(process.env.OPENCHAMBER_SERVICE_PORT);
 var token = process.env.OPENCHAMBER_SERVICE_TOKEN ?? "";
@@ -281,6 +365,12 @@ var server = http.createServer((req, res) => {
   const url = new URL(req.url ?? "/", "http://127.0.0.1");
   if (req.method === "GET" && url.pathname === "/health") {
     json(res, 200, { ok: true });
+    return;
+  }
+  if (req.method === "GET" && url.pathname === "/status") {
+    const hours = Number(url.searchParams.get("hours") ?? "");
+    const windowHours = Number.isFinite(hours) && hours > 0 ? hours : undefined;
+    runUsage({ windowHours }).then((payload) => json(res, 200, buildStatusView(payload, windowHours ?? 12)), (error) => json(res, 200, buildStatusView({ error: error instanceof UsageError ? error.message : "Command Code usage failed" }, windowHours ?? 12)));
     return;
   }
   if (req.method === "GET" && url.pathname === "/usage") {
