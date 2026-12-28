@@ -41,8 +41,8 @@ const server = http.createServer((req, res) => {
   }
 
   if (req.method === 'GET' && url.pathname === '/status') {
-    // The Work Status section polls here; the host draws the rows, so a failure
-    // is one note rather than an HTTP error it cannot render.
+    // Fallback for the Work Status page when the Integration is unavailable or
+    // rejected; a failure stays a note the page can render.
     const hours = Number(url.searchParams.get('hours') ?? '');
     const windowHours = Number.isFinite(hours) && hours > 0 ? hours : undefined;
     void runUsage({ windowHours }).then(

@@ -1,0 +1,104 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Command Code Usage</title>
+    <style>
+      html,
+      body {
+        margin: 0;
+      }
+
+      body {
+        background: var(--oc-bg);
+        color: var(--oc-fg);
+        font-family: var(--oc-font);
+        font-size: 0.8125rem;
+        line-height: 1.4;
+        overflow-wrap: anywhere;
+      }
+
+      #root {
+        padding: 8px 12px;
+        box-sizing: border-box;
+      }
+
+      .rows {
+        display: flex;
+        flex-direction: column;
+        gap: 5px;
+      }
+
+      .row {
+        display: flex;
+        align-items: center;
+        gap: 8px;
+        min-width: 0;
+      }
+
+      .label {
+        flex: 0 0 auto;
+        color: var(--oc-fg);
+      }
+
+      .bar {
+        flex: 1 1 auto;
+        min-width: 24px;
+        height: 6px;
+        border-radius: 999px;
+        background: var(--oc-muted-surface);
+        overflow: hidden;
+      }
+
+      .bar-fill {
+        height: 100%;
+        border-radius: 999px;
+      }
+
+      .bar-fill.tone-success { background: var(--oc-success); }
+      .bar-fill.tone-warning { background: var(--oc-warning); }
+      .bar-fill.tone-error { background: var(--oc-error); }
+
+      .value {
+        flex: 0 0 auto;
+        min-width: 3.5ch;
+        color: var(--oc-muted);
+        font-family: var(--oc-mono);
+        font-size: 0.75rem;
+        font-variant-numeric: tabular-nums;
+        text-align: right;
+      }
+
+      .value.tone-success { color: var(--oc-success-text); }
+      .value.tone-warning { color: var(--oc-warning-text); }
+      .value.tone-error { color: var(--oc-error-text); }
+      .value.tone-info { color: var(--oc-info-text); }
+      .value.tone-default,
+      .value.tone-muted { color: var(--oc-muted); }
+      .value.tone-accent { color: var(--oc-primary-text); }
+
+      .note {
+        color: var(--oc-muted);
+        font-size: 0.75rem;
+      }
+
+      .note-warning,
+      .note-error {
+        color: var(--oc-warning-text);
+      }
+
+      .note-error {
+        color: var(--oc-error-text);
+      }
+
+      .note-info {
+        color: var(--oc-info-text);
+      }
+    </style>
+  </head>
+  <body>
+    <div id="root"></div>
+    <script src="main.js"></script>
+  </body>
+</html>

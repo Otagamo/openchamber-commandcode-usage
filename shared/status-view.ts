@@ -1,12 +1,12 @@
-// The Work Status section: rows OpenChamber draws itself, from the payload the
-// service already produces. No page and no second bundle.
+// The Work Status section rows: shared by the section page (integration first,
+// service fallback) and the service it falls back to.
 
 import { asNumber, isRecord } from './usage-payload.ts';
 
 type Tone = 'default' | 'muted' | 'accent' | 'success' | 'warning' | 'error' | 'info';
 
 /** One row, exactly as `guestStatusViewSchema` accepts it (the schema is strict). */
-type Row =
+export type Row =
   | {
     kind: 'line';
     id: string;
