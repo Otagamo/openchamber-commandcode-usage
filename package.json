@@ -1,6 +1,6 @@
 {
   "name": "openchamber-commandcode-usage",
-  "version": "1.0.0",
+  "version": "1.0.1",
   "description": "OpenChamber extension that displays Command Code usage from the Command Code API.",
   "license": "MIT",
   "private": true,
